@@ -201,7 +201,7 @@ final class HubSyncCoordinator: ObservableObject {
         defer { networkWasSatisfied = satisfied }
         guard satisfied, !networkWasSatisfied else { return }
         hubSyncLog.info("network back, resuming")
-        queue.resetBackoff()
+        queue.networkReturned(now: Date())
         passFailures = 0
         requestPass(force: true)
     }
@@ -234,6 +234,11 @@ final class HubSyncCoordinator: ObservableObject {
 
     private func runPass() async {
         guard isRunning, let client, !passRunning else { return }
+        // The hub asked to wait: the reconciliation waits with the uploads.
+        if let paused = queue.pausedUntil, paused > Date() {
+            schedulePass(after: paused.timeIntervalSinceNow + 1, force: forceRequested)
+            return
+        }
         let gen = generation
         passRunning = true
         isSyncing = true
@@ -405,12 +410,26 @@ final class HubSyncCoordinator: ObservableObject {
         lastPassSucceeded = false
         globalError = error.displayMessage
         hubSyncLog.error("pass failed: \(error.displayMessage, privacy: .public)")
-        if error.isSetupFailure { return } // no point retrying a bad token or URL until it changes
+        let now = Date()
+        if error.isSetupFailure {
+            // A bad token or URL: uploads stop too; a new token or URL restarts everything.
+            queue.pause(until: now.addingTimeInterval(HubSyncQueue.setupPause), rateLimited: false)
+            return
+        }
         passFailures += 1
-        var delay = HubSyncQueue.backoff(attempts: passFailures)
-        if case .http(_, _, let retryAfter?) = error { delay = max(delay, retryAfter) }
+        var delay = HubSyncQueue.backoff(attempts: passFailures) + Self.jitter()
+        if case .http(429, _, let retryAfter) = error {
+            // The quota is per token: the uploads wait with the reconciliation.
+            delay = (retryAfter ?? delay) + Self.jitter()
+            queue.pause(until: now.addingTimeInterval(delay))
+            stats.rateLimited += 1
+            throttledUntil = queue.pausedUntil
+        }
         schedulePass(after: delay, force: true)
     }
+
+    /// 0–1 s added to every wait so a pause never ends on the same tick for all requests.
+    private static func jitter() -> TimeInterval { Double.random(in: 0...1) }
 
     // MARK: - Uploads
 
@@ -426,20 +445,22 @@ final class HubSyncCoordinator: ObservableObject {
         if let until = throttledUntil, until <= now { throttledUntil = nil }
         scheduleWake()
         refreshPublished()
+        logSummaryIfDue(now: now)
     }
 
     private func scheduleWake() {
         wakeTimer?.invalidate()
         wakeTimer = nil
         guard let next = queue.nextWake(now: Date()) else { return }
-        wakeTimer = Timer.scheduledTimer(withTimeInterval: max(1, next.timeIntervalSinceNow), repeats: false) { [weak self] _ in
+        // Starts are paced every 60 ms; never a tighter loop than that.
+        wakeTimer = Timer.scheduledTimer(withTimeInterval: max(HubSyncQueue.minStartInterval, next.timeIntervalSinceNow), repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.pump() }
         }
     }
 
     private func upload(_ job: HubUploadJob) async {
         let gen = generation
-        guard let client else { queue.retryLater(path: job.path, now: Date()); return }
+        guard let client else { queue.release(path: job.path); return }
         let fileURL = Self.vaultRoot.appendingPathComponent(job.path)
         guard FileManager.default.isReadableFile(atPath: fileURL.path) else {
             queue.drop(path: job.path)
@@ -451,21 +472,17 @@ final class HubSyncCoordinator: ObservableObject {
                 fileURL: fileURL, path: job.path, sha256: job.sha256,
                 capturedAt: creationDates[job.path]
             )
-            queue.complete(path: job.path, sha256: job.sha256)
+            queue.record(.sent, for: job, now: Date())
             hubChangedSinceManifest = true
             if passRunning { completedDuringPass[job.path] = job.sha256 }
-            hubSyncLog.info("put \(response?.action ?? "ok", privacy: .public)")
+            if response?.action == "unchanged" { stats.unchanged += 1 } else { stats.sent += 1 }
         } catch let error as VaultHubClientError {
-            if gen == generation {
-                await handleUploadFailure(job, error)
-            } else {
-                queue.retryLater(path: job.path, now: Date(), retryAfter: 0)
-            }
+            if gen == generation { await handleUploadFailure(job, error) } else { queue.release(path: job.path) }
         } catch {
             if gen == generation {
                 await handleUploadFailure(job, .network(error.localizedDescription))
             } else {
-                queue.retryLater(path: job.path, now: Date(), retryAfter: 0)
+                queue.release(path: job.path)
             }
         }
         afterUpload()
@@ -474,33 +491,54 @@ final class HubSyncCoordinator: ObservableObject {
     private func handleUploadFailure(_ job: HubUploadJob, _ error: VaultHubClientError) async {
         let now = Date()
         if error.isSetupFailure {
-            queue.throttle(path: job.path, now: now, retryAfter: HubSyncQueue.maxBackoff)
+            queue.release(path: job.path)
+            queue.pause(until: now.addingTimeInterval(HubSyncQueue.setupPause), rateLimited: false)
             globalError = error.displayMessage
             lastPassSucceeded = false
-        } else if error.isTransient {
-            var retryAfter: TimeInterval?
-            var isServerError = false
-            if case .http(let status, _, let ra) = error {
-                retryAfter = ra
-                isServerError = status >= 500
-            }
-            // 429 and network: the whole queue pauses, the file keeps its place.
-            queue.throttle(path: job.path, now: now, retryAfter: retryAfter)
-            // 5xx may be this file's fault: it also waits on its own, so one bad file
-            // never stalls the rest once the pause is over.
-            if isServerError {
-                queue.retryLater(path: job.path, now: now, retryAfter: retryAfter, message: error.displayMessage)
-            }
+            hubSyncLog.error("put refused by setup: \(error.displayMessage, privacy: .public)")
         } else if case .http(422, _, _) = error, await hasChangedSince(job) {
             // The file moved on between hashing and sending: not an error, the next pass
             // picks up the new content after its quiet period.
             queue.drop(path: job.path)
             schedulePass(after: HubSyncScanner.quietPeriod)
         } else {
-            queue.freeze(path: job.path, sha256: job.sha256, message: error.displayMessage, now: now)
+            let outcome = HubUploadOutcome.from(error)
+            queue.record(outcome, for: job, now: now, jitter: Self.jitter())
+            switch outcome {
+            case .rateLimited: stats.rateLimited += 1
+            case .transient: stats.transient += 1
+            case .refused:
+                stats.refused += 1
+                hubSyncLog.error("put refused: \(error.displayMessage, privacy: .public)")
+            case .sent: break
+            }
         }
         throttledUntil = queue.pausedUntil.flatMap { $0 > Date() ? $0 : nil }
-        hubSyncLog.error("put failed: \(error.displayMessage, privacy: .public)")
+    }
+
+    // MARK: - Journal
+
+    /// Counters since the last summary: one log line a minute at most, never one per 429.
+    private struct Stats: Equatable {
+        var sent = 0, unchanged = 0, rateLimited = 0, transient = 0, refused = 0
+        var isEmpty: Bool { self == Stats() }
+    }
+    private var stats = Stats()
+    private var lastSummary = Date.distantPast
+
+    private func logSummaryIfDue(now: Date, force: Bool = false) {
+        guard !stats.isEmpty else { return }
+        let drained = queue.pendingCount == 0 && queue.inFlight.isEmpty
+        guard force || drained || now.timeIntervalSince(lastSummary) >= 60 else { return }
+        let s = stats
+        hubSyncLog.notice("""
+            synchro : \(s.sent, privacy: .public) envoyés, \(s.unchanged, privacy: .public) inchangés, \
+            \(self.queue.pendingCount, privacy: .public) en attente, \(s.refused, privacy: .public) refusés, \
+            \(self.queue.retryNextCycle.count, privacy: .public) à renvoyer, \(s.rateLimited, privacy: .public) × 429, \
+            \(s.transient, privacy: .public) erreurs réseau/5xx
+            """)
+        stats = Stats()
+        lastSummary = now
     }
 
     /// Off the main thread: a 2 GB recording takes seconds to hash.
@@ -524,7 +562,10 @@ final class HubSyncCoordinator: ObservableObject {
         var errors = queue.frozen.map { FileError(path: $0.key, message: $0.value.message) }
         errors += queue.jobs.compactMap { job in
             guard job.attempts > 0, let message = job.lastError else { return nil }
-            return FileError(path: job.path, message: "\(message) (essai \(job.attempts), nouvel essai automatique)")
+            return FileError(path: job.path, message: "\(message) (essai \(job.attempts)/\(HubSyncQueue.maxAttempts), nouvel essai automatique)")
+        }
+        errors += queue.retryNextCycle.map { path, message in
+            FileError(path: path, message: "\(message) · \(HubSyncQueue.maxAttempts) échecs : à renvoyer au prochain cycle.")
         }
         let limit = hubConfig.map { ByteCountFormatter.string(fromByteCount: $0.maxUploadBytes, countStyle: .file) } ?? "la limite"
         errors += tooLarge.map { FileError(path: $0, message: "Plus gros que \(limit) : non envoyé.") }

@@ -14,43 +14,92 @@ struct HubFrozenError: Codable, Equatable {
     var date: Date
 }
 
+/// What one upload attempt came to, as the queue needs to know it.
+enum HubUploadOutcome: Equatable {
+    /// 2xx: created, updated, restored or unchanged.
+    case sent
+    /// 429: the hub's quota, for the whole client. `retryAfter` from the header.
+    case rateLimited(retryAfter: TimeInterval?)
+    /// 5xx, 408, network: may pass on a later try.
+    case transient(message: String)
+    /// 413, 415, 422…: this content will not be accepted as is.
+    case refused(message: String)
+
+    static func from(_ error: VaultHubClientError) -> HubUploadOutcome {
+        switch error {
+        case .http(429, _, let retryAfter): return .rateLimited(retryAfter: retryAfter)
+        case .network(let message): return .transient(message: message)
+        case .http(let status, let message, _) where status == 408 || status >= 500:
+            return .transient(message: message)
+        case .http(_, let message, _): return .refused(message: message)
+        case .decoding(let message): return .refused(message: message)
+        }
+    }
+}
+
 /// The upload queue, pure and Codable: persisted as is in Application Support, so an
 /// interrupted initial import resumes where it stopped.
 ///
-/// Rules: one upload per path at a time, at most `maxConcurrent` at once, notes before
-/// documents before audio, exponential wait after a transient failure, and a final 4xx
-/// freezes that exact content until it changes.
+/// Sending policy, agreed with the hub's side (quota 1 200 requests/min per token,
+/// `Retry-After` on every 429):
+/// - one upload per path at a time, at most `maxConcurrent` at once, and starts paced to
+///   `maxStartsPerMinute` so a normal import stays under the quota;
+/// - a 429 suspends the **whole** queue for `Retry-After` (+ 0–1 s jitter), or 2 s, 4 s,
+///   8 s… capped at 60 s without the header, then resumes one upload at a time;
+/// - a 5xx or a network failure applies the same pause, counts against the file, and after
+///   `maxAttempts` the file leaves the queue « à renvoyer » until the next reconciliation;
+/// - a refusal (413, 415, 422) freezes that exact content until it changes.
+///
+/// Until 0.4.9.1 a 429 only held the refused file and the next one left at once: the
+/// import cycled through two thousand files at the speed of the refusals (~40 req/s).
 struct HubSyncQueue: Codable, Equatable {
     static let maxConcurrent = 3
-    static let maxBackoff: TimeInterval = 600
+    static let maxAttempts = 5
+    static let maxBackoff: TimeInterval = 60
+    /// A wrong token or URL: no point asking again soon.
+    static let setupPause: TimeInterval = 600
+    static let maxStartsPerMinute = 1000
+    static var minStartInterval: TimeInterval { 60 / Double(maxStartsPerMinute) }
+    static let rampUpAfter = 10
 
     private(set) var jobs: [HubUploadJob] = []
     private(set) var frozen: [String: HubFrozenError] = [:]
-    /// Not persisted: nothing is in flight after a relaunch.
+    /// Files that failed `maxAttempts` times: out of the queue, shown, re-queued by the next
+    /// reconciliation (the diff still sees them as missing on the hub).
+    private(set) var retryNextCycle: [String: String] = [:]
+
+    // Not persisted: nothing is in flight after a relaunch, and old pauses mean nothing.
     private(set) var inFlight: Set<String> = []
-
-    /// Whole-queue pause after a 429, a 5xx or a network failure: those say « the hub (or
-    /// the route to it) is saturated », not « this file is wrong ». Until 0.4.9.1 only the
-    /// failing file waited and the next one left at once, so the queue cycled through two
-    /// thousand files at the speed of the hub's 429 replies (~40 requests/s).
     private(set) var pausedUntil: Date?
-    /// Uploads allowed at once right now: drops to 1 when the hub pushes back, climbs back
-    /// one step every `rampUpAfter` successes.
+    /// Uploads allowed at once right now: 1 after the hub pushed back, one more every
+    /// `rampUpAfter` successes, up to `maxConcurrent`.
     private(set) var concurrencyLimit = HubSyncQueue.maxConcurrent
-    private var consecutiveThrottles = 0
+    private var lastStart: Date?
+    private var consecutivePushbacks = 0
     private var successStreak = 0
-    static let rampUpAfter = 10
+    private var pausedByRateLimit = false
 
-    enum CodingKeys: String, CodingKey { case jobs, frozen }
+    enum CodingKeys: String, CodingKey { case jobs, frozen, retryNextCycle }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        jobs = try c.decodeIfPresent([HubUploadJob].self, forKey: .jobs) ?? []
+        frozen = try c.decodeIfPresent([String: HubFrozenError].self, forKey: .frozen) ?? [:]
+        retryNextCycle = try c.decodeIfPresent([String: String].self, forKey: .retryNextCycle) ?? [:]
+    }
 
     var pendingCount: Int { jobs.count }
 
-    /// Adds or refreshes a job. A new content resets the attempts and lifts a freeze.
+    /// Adds or refreshes a job. A new content resets the attempts and lifts a freeze; a
+    /// file waiting for the next cycle is back in.
     mutating func enqueue(path: String, sha256: String) {
         if let frozenEntry = frozen[path] {
             if frozenEntry.sha256 == sha256 { return }
             frozen[path] = nil
         }
+        retryNextCycle[path] = nil
         if let index = jobs.firstIndex(where: { $0.path == path }) {
             if jobs[index].sha256 != sha256 {
                 jobs[index].sha256 = sha256
@@ -69,54 +118,65 @@ struct HubSyncQueue: Codable, Equatable {
     /// The next job allowed to start now, marked in flight; nil if none.
     mutating func takeNext(now: Date, holding: (String) -> Bool = { _ in false }) -> HubUploadJob? {
         guard inFlight.count < concurrencyLimit else { return nil }
-        if let pausedUntil, pausedUntil > now { return nil }
+        if let pausedUntil, pausedUntil.timeIntervalSince(now) > 0.001 { return nil }
+        // The tolerance matters: `nextWake` answers `lastStart + interval`, and a wake at
+        // exactly that date must be let through, or the queue stalls on a rounding error.
+        if let lastStart, now.timeIntervalSince(lastStart) < Self.minStartInterval - 0.001 { return nil }
         guard let job = jobs.first(where: {
             !inFlight.contains($0.path) && ($0.notBefore ?? .distantPast) <= now && !holding($0.path)
         }) else { return nil }
         inFlight.insert(job.path)
+        lastStart = now
         return job
     }
 
-    /// Sent. The job stays if its content changed while it was in flight.
-    mutating func complete(path: String, sha256: String) {
-        inFlight.remove(path)
-        jobs.removeAll { $0.path == path && $0.sha256 == sha256 }
-        consecutiveThrottles = 0
-        successStreak += 1
-        if successStreak >= Self.rampUpAfter, concurrencyLimit < Self.maxConcurrent {
-            concurrencyLimit += 1
-            successStreak = 0
+    /// Applies the policy to one finished attempt. `jitter` (0–1 s) is added to every pause
+    /// so several clients never come back on the same second; tests pass a fixed value.
+    mutating func record(_ outcome: HubUploadOutcome, for job: HubUploadJob, now: Date, jitter: TimeInterval = 0) {
+        inFlight.remove(job.path)
+        switch outcome {
+        case .sent:
+            jobs.removeAll { $0.path == job.path && $0.sha256 == job.sha256 }
+            consecutivePushbacks = 0
+            successStreak += 1
+            if successStreak >= Self.rampUpAfter, concurrencyLimit < Self.maxConcurrent {
+                concurrencyLimit += 1
+                successStreak = 0
+            }
+        case .rateLimited(let retryAfter):
+            // Not the file's fault: it keeps its place and its attempt count.
+            pushBack(now: now, wait: retryAfter, jitter: jitter, rateLimited: true)
+        case .transient(let message):
+            pushBack(now: now, wait: nil, jitter: jitter, rateLimited: false)
+            guard let index = jobs.firstIndex(where: { $0.path == job.path }) else { return }
+            jobs[index].attempts += 1
+            jobs[index].lastError = message
+            if jobs[index].attempts >= Self.maxAttempts {
+                retryNextCycle[job.path] = message
+                jobs.remove(at: index)
+            } else {
+                jobs[index].notBefore = now.addingTimeInterval(Self.backoff(attempts: jobs[index].attempts) + jitter)
+            }
+        case .refused(let message):
+            jobs.removeAll { $0.path == job.path && $0.sha256 == job.sha256 }
+            frozen[job.path] = HubFrozenError(sha256: job.sha256, message: message, date: now)
         }
     }
 
-    /// The hub (or the network) pushed back: the whole queue waits `retryAfter`, or an
-    /// exponential delay, then resumes one upload at a time. The job keeps its place.
-    mutating func throttle(path: String, now: Date, retryAfter: TimeInterval? = nil) {
-        inFlight.remove(path)
-        consecutiveThrottles += 1
+    /// Suspends every upload until `until` (a 429 met by a reconciliation request, a bad
+    /// token), with one upload at a time afterwards.
+    mutating func pause(until: Date, rateLimited: Bool = true) {
+        consecutivePushbacks += 1
+        pausedByRateLimit = rateLimited
         successStreak = 0
         concurrencyLimit = 1
-        let wait = retryAfter ?? Self.backoff(attempts: consecutiveThrottles)
-        let until = now.addingTimeInterval(max(1, wait))
         if let current = pausedUntil, current > until { return }
         pausedUntil = until
     }
 
-    /// Per-file wait (a 5xx that may be this file's fault), on top of `throttle`.
-    mutating func retryLater(path: String, now: Date, retryAfter: TimeInterval? = nil, message: String? = nil) {
+    /// The upload went back to the queue without a verdict (sync stopped mid-flight).
+    mutating func release(path: String) {
         inFlight.remove(path)
-        guard let index = jobs.firstIndex(where: { $0.path == path }) else { return }
-        jobs[index].attempts += 1
-        jobs[index].lastError = message
-        let wait = retryAfter ?? Self.backoff(attempts: jobs[index].attempts)
-        jobs[index].notBefore = now.addingTimeInterval(wait)
-    }
-
-    /// Final refusal: shown, not retried until the file changes.
-    mutating func freeze(path: String, sha256: String, message: String, now: Date) {
-        inFlight.remove(path)
-        jobs.removeAll { $0.path == path && $0.sha256 == sha256 }
-        frozen[path] = HubFrozenError(sha256: sha256, message: message, date: now)
     }
 
     /// The file is gone or no longer eligible.
@@ -125,13 +185,13 @@ struct HubSyncQueue: Codable, Equatable {
         jobs.removeAll { $0.path == path }
     }
 
-    /// Lifts a freeze whose file no longer exists or is no longer eligible.
+    /// Lifts freezes and « à renvoyer » marks whose file no longer exists or is no longer eligible.
     mutating func forgetFrozen(keeping paths: Set<String>) {
         frozen = frozen.filter { paths.contains($0.key) }
+        retryNextCycle = retryNextCycle.filter { paths.contains($0.key) }
     }
 
-    /// At launch: waits and messages left by an earlier run (the 0.4.9.1 429 storm marked
-    /// hundreds of files) mean nothing now.
+    /// At launch: waits and messages left by an earlier run mean nothing now.
     mutating func clearTransientErrors() {
         for i in jobs.indices {
             jobs[i].attempts = 0
@@ -143,30 +203,45 @@ struct HubSyncQueue: Codable, Equatable {
     /// Token or URL changed: refusals from the old setup no longer mean anything.
     mutating func clearFrozen() {
         frozen = [:]
+        retryNextCycle = [:]
     }
 
-    /// The network came back: every waiting job may go now.
-    mutating func resetBackoff() {
+    /// The network came back: waits caused by its absence are over. A pause the hub asked
+    /// for stays (it is about the quota, not the route).
+    mutating func networkReturned(now: Date) {
         for i in jobs.indices { jobs[i].notBefore = nil }
-        // A pause the hub asked for (429) is not lifted by the network coming back, but a
-        // network failure pause is: both are covered by keeping one upload at a time.
+        if pausedByRateLimit, let pausedUntil, pausedUntil > now { return }
         pausedUntil = nil
-        consecutiveThrottles = 0
         concurrencyLimit = 1
     }
 
-    /// When the earliest waiting job becomes eligible; nil if one is eligible now or none waits.
+    /// When the earliest waiting job may start; nil if one may start now or none waits.
     func nextWake(now: Date) -> Date? {
-        var waiting = jobs.filter { !inFlight.contains($0.path) }.compactMap(\.notBefore).filter { $0 > now }
-        if let pausedUntil, pausedUntil > now, !jobs.isEmpty { waiting.append(pausedUntil) }
-        return waiting.min()
+        var gate = pausedUntil ?? .distantPast
+        if let lastStart { gate = max(gate, lastStart.addingTimeInterval(Self.minStartInterval)) }
+        let candidates = jobs.filter { !inFlight.contains($0.path) }
+            .map { max($0.notBefore ?? .distantPast, gate) }
+        guard let earliest = candidates.min(), earliest.timeIntervalSince(now) > 0.001 else { return nil }
+        return earliest
     }
 
     var frozenPathsToSha: [String: String] { frozen.mapValues(\.sha256) }
 
+    /// 2 s, 4 s, 8 s… capped at 60 s.
     static func backoff(attempts: Int) -> TimeInterval {
         let exponent = min(max(attempts - 1, 0), 16)
-        return min(maxBackoff, 5 * pow(2, Double(exponent)))
+        return min(maxBackoff, 2 * pow(2, Double(exponent)))
+    }
+
+    private mutating func pushBack(now: Date, wait: TimeInterval?, jitter: TimeInterval, rateLimited: Bool) {
+        consecutivePushbacks += 1
+        pausedByRateLimit = rateLimited
+        successStreak = 0
+        concurrencyLimit = 1
+        let delay = (wait ?? Self.backoff(attempts: consecutivePushbacks)) + jitter
+        let until = now.addingTimeInterval(max(0.5, delay))
+        if let current = pausedUntil, current > until { return }
+        pausedUntil = until
     }
 
     private static func orderKey(_ path: String) -> String {

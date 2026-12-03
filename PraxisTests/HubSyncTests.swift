@@ -191,8 +191,10 @@ final class HubSyncDiffTests: XCTestCase {
     }
 }
 
+
 final class HubSyncQueueTests: XCTestCase {
     private let t0 = Date(timeIntervalSinceReferenceDate: 0)
+    private let step = HubSyncQueue.minStartInterval
 
     func testPriorityOrderAndNoDuplicates() {
         var q = HubSyncQueue()
@@ -203,102 +205,107 @@ final class HubSyncQueueTests: XCTestCase {
         XCTAssertEqual(q.jobs.map(\.path), ["01_IMT/c.md", "01_IMT/b.pdf", "01_IMT/a.m4a"])
     }
 
-    func testConcurrencyLimitAndOnePerPath() {
+    func testConcurrencyLimitPacingAndOnePerPath() {
         var q = HubSyncQueue()
         for i in 0..<5 { q.enqueue(path: "01_IMT/\(i).md", sha256: "\(i)") }
-        var taken: [String] = []
-        while let job = q.takeNext(now: t0) { taken.append(job.path) }
+        // Paced: a second start in the same instant is refused.
+        let first = q.takeNext(now: t0)!
+        XCTAssertNil(q.takeNext(now: t0))
+        XCTAssertEqual(q.nextWake(now: t0), t0.addingTimeInterval(step))
+        var taken = [first]
+        var now = t0
+        while taken.count < 5 {
+            now = now.addingTimeInterval(step)
+            guard let job = q.takeNext(now: now) else { break }
+            taken.append(job)
+        }
         XCTAssertEqual(taken.count, HubSyncQueue.maxConcurrent)
         // Same path re-enqueued with new content while in flight: not started twice.
-        q.enqueue(path: taken[0], sha256: "new")
-        q.complete(path: taken[1], sha256: "1")
-        let next = q.takeNext(now: t0)
-        XCTAssertNotEqual(next?.path, taken[0])
+        q.enqueue(path: taken[0].path, sha256: "new")
+        q.record(.sent, for: taken[1], now: now)
+        let next = q.takeNext(now: now.addingTimeInterval(step))
         XCTAssertEqual(next?.path, "01_IMT/3.md")
     }
 
-    func testCompleteKeepsJobWhenContentChangedInFlight() {
+    func testSentKeepsJobWhenContentChangedInFlight() {
         var q = HubSyncQueue()
         q.enqueue(path: "01_IMT/a.md", sha256: "1")
-        _ = q.takeNext(now: t0)
+        let job = q.takeNext(now: t0)!
         q.enqueue(path: "01_IMT/a.md", sha256: "2")
-        q.complete(path: "01_IMT/a.md", sha256: "1")
+        q.record(.sent, for: job, now: t0)
         XCTAssertEqual(q.jobs.map(\.sha256), ["2"])
-        XCTAssertEqual(q.takeNext(now: t0)?.sha256, "2")
     }
 
-    func testHeldPathsAreNotStarted() {
-        var q = HubSyncQueue()
-        q.enqueue(path: "01_IMT/C/Transcriptions/x.txt", sha256: "1")
-        q.enqueue(path: "01_IMT/C/n.md", sha256: "2")
-        let held: (String) -> Bool = { HubSyncPaths.isTranscriptionArtifact($0) }
-        XCTAssertEqual(q.takeNext(now: t0, holding: held)?.path, "01_IMT/C/n.md")
-        XCTAssertNil(q.takeNext(now: t0, holding: held))
-        XCTAssertEqual(q.takeNext(now: t0)?.path, "01_IMT/C/Transcriptions/x.txt")
-    }
-
-    func testExponentialBackoffAndRetryAfter() {
-        var q = HubSyncQueue()
-        q.enqueue(path: "01_IMT/a.md", sha256: "1")
-        _ = q.takeNext(now: t0)
-        q.retryLater(path: "01_IMT/a.md", now: t0)
-        XCTAssertNil(q.takeNext(now: t0.addingTimeInterval(4)))
-        XCTAssertNotNil(q.takeNext(now: t0.addingTimeInterval(5)))
-        q.retryLater(path: "01_IMT/a.md", now: t0)
-        XCTAssertEqual(q.nextWake(now: t0), t0.addingTimeInterval(10))
-        _ = q.takeNext(now: t0.addingTimeInterval(10))
-        q.retryLater(path: "01_IMT/a.md", now: t0, retryAfter: 42)
-        XCTAssertEqual(q.nextWake(now: t0), t0.addingTimeInterval(42))
-        XCTAssertEqual(HubSyncQueue.backoff(attempts: 50), HubSyncQueue.maxBackoff)
-    }
-
-    func testThrottlePausesTheWholeQueueThenRampsUp() {
+    func testRateLimitSuspendsTheWholeQueueForRetryAfterPlusJitter() {
         var q = HubSyncQueue()
         for i in 0..<30 { q.enqueue(path: "01_IMT/\(i).md", sha256: "\(i)") }
         let first = q.takeNext(now: t0)!
-        q.throttle(path: first.path, now: t0, retryAfter: 20)
-        // Nothing else leaves while the hub asked to wait: no storm through the queue.
-        XCTAssertNil(q.takeNext(now: t0.addingTimeInterval(19)))
-        XCTAssertEqual(q.nextWake(now: t0), t0.addingTimeInterval(20))
-        // Then one at a time, the throttled file first (it kept its place).
-        let resumed = q.takeNext(now: t0.addingTimeInterval(20))
+        q.record(.rateLimited(retryAfter: 20), for: first, now: t0, jitter: 0.4)
+        XCTAssertNil(q.takeNext(now: t0.addingTimeInterval(20.3)))
+        XCTAssertEqual(q.nextWake(now: t0), t0.addingTimeInterval(20.4))
+        // Resumes one at a time, the limited file first (kept its place, no attempt counted).
+        let resumed = q.takeNext(now: t0.addingTimeInterval(20.4))
         XCTAssertEqual(resumed?.path, first.path)
-        XCTAssertNil(q.takeNext(now: t0.addingTimeInterval(20)))
+        XCTAssertEqual(resumed?.attempts, 0)
+        XCTAssertNil(q.takeNext(now: t0.addingTimeInterval(21)))
         XCTAssertEqual(q.concurrencyLimit, 1)
-        q.complete(path: resumed!.path, sha256: resumed!.sha256)
+        var now = t0.addingTimeInterval(21)
+        q.record(.sent, for: resumed!, now: now)
         for _ in 1..<HubSyncQueue.rampUpAfter {
-            let job = q.takeNext(now: t0.addingTimeInterval(21))!
-            q.complete(path: job.path, sha256: job.sha256)
+            now = now.addingTimeInterval(1)
+            let job = q.takeNext(now: now)!
+            q.record(.sent, for: job, now: now)
         }
         XCTAssertEqual(q.concurrencyLimit, 2)
     }
 
-    func testThrottleWithoutRetryAfterBacksOffExponentially() {
+    func testBackoffWithoutRetryAfterIs2_4_8CappedAt60() {
+        XCTAssertEqual((1...7).map { HubSyncQueue.backoff(attempts: $0) }, [2, 4, 8, 16, 32, 60, 60])
         var q = HubSyncQueue()
         q.enqueue(path: "01_IMT/a.md", sha256: "1")
-        _ = q.takeNext(now: t0)
-        q.throttle(path: "01_IMT/a.md", now: t0)
-        XCTAssertEqual(q.pausedUntil, t0.addingTimeInterval(5))
-        _ = q.takeNext(now: t0.addingTimeInterval(5))
-        q.throttle(path: "01_IMT/a.md", now: t0.addingTimeInterval(5))
-        XCTAssertEqual(q.pausedUntil, t0.addingTimeInterval(15))
-        XCTAssertNil(q.jobs.first?.lastError)
+        var job = q.takeNext(now: t0)!
+        q.record(.rateLimited(retryAfter: nil), for: job, now: t0)
+        XCTAssertEqual(q.pausedUntil, t0.addingTimeInterval(2))
+        job = q.takeNext(now: t0.addingTimeInterval(2))!
+        q.record(.rateLimited(retryAfter: nil), for: job, now: t0.addingTimeInterval(2))
+        XCTAssertEqual(q.pausedUntil, t0.addingTimeInterval(6))
     }
 
-    func testResetBackoffWhenNetworkReturns() {
+    func testTransientFailuresStopAfterFiveAndWaitForNextCycle() {
         var q = HubSyncQueue()
         q.enqueue(path: "01_IMT/a.md", sha256: "1")
-        _ = q.takeNext(now: t0)
-        q.retryLater(path: "01_IMT/a.md", now: t0, retryAfter: 600)
-        q.resetBackoff()
-        XCTAssertNotNil(q.takeNext(now: t0))
+        var now = t0
+        for attempt in 1...HubSyncQueue.maxAttempts {
+            now = max(now, q.nextWake(now: now) ?? now)
+            let job = q.takeNext(now: now)
+            XCTAssertNotNil(job, "attempt \(attempt)")
+            q.record(.transient(message: "Erreur 503"), for: job!, now: now)
+        }
+        XCTAssertEqual(q.pendingCount, 0)
+        XCTAssertEqual(q.retryNextCycle["01_IMT/a.md"], "Erreur 503")
+        // Not abandoned: the next reconciliation re-queues it.
+        q.enqueue(path: "01_IMT/a.md", sha256: "1")
+        XCTAssertEqual(q.pendingCount, 1)
+        XCTAssertTrue(q.retryNextCycle.isEmpty)
     }
 
-    func testFreezeUntilContentChanges() {
+    func testNetworkReturnLiftsANetworkPauseButNotAHubOne() {
         var q = HubSyncQueue()
         q.enqueue(path: "01_IMT/a.md", sha256: "1")
-        _ = q.takeNext(now: t0)
-        q.freeze(path: "01_IMT/a.md", sha256: "1", message: "Type refusé", now: t0)
+        var job = q.takeNext(now: t0)!
+        q.record(.transient(message: "offline"), for: job, now: t0)
+        q.networkReturned(now: t0)
+        job = q.takeNext(now: t0.addingTimeInterval(0.1))!
+        q.record(.rateLimited(retryAfter: 30), for: job, now: t0.addingTimeInterval(0.1))
+        q.networkReturned(now: t0.addingTimeInterval(0.2))
+        XCTAssertNil(q.takeNext(now: t0.addingTimeInterval(1)))
+    }
+
+    func testRefusalFreezesUntilContentChanges() {
+        var q = HubSyncQueue()
+        q.enqueue(path: "01_IMT/a.md", sha256: "1")
+        let job = q.takeNext(now: t0)!
+        q.record(.refused(message: "Type refusé"), for: job, now: t0)
         XCTAssertEqual(q.pendingCount, 0)
         q.enqueue(path: "01_IMT/a.md", sha256: "1")
         XCTAssertEqual(q.pendingCount, 0)
@@ -307,16 +314,23 @@ final class HubSyncQueueTests: XCTestCase {
         XCTAssertTrue(q.frozen.isEmpty)
     }
 
-    func testPersistenceRoundTripDropsInFlight() throws {
+    func testOutcomeMapping() {
+        XCTAssertEqual(HubUploadOutcome.from(.http(status: 429, message: "x", retryAfter: 3)), .rateLimited(retryAfter: 3))
+        XCTAssertEqual(HubUploadOutcome.from(.http(status: 503, message: "x", retryAfter: nil)), .transient(message: "x"))
+        XCTAssertEqual(HubUploadOutcome.from(.network("down")), .transient(message: "down"))
+        XCTAssertEqual(HubUploadOutcome.from(.http(status: 415, message: "x", retryAfter: nil)), .refused(message: "x"))
+    }
+
+    func testPersistenceRoundTripDropsInFlightAndPauses() throws {
         var q = HubSyncQueue()
         q.enqueue(path: "01_IMT/a.md", sha256: "1")
         q.enqueue(path: "01_IMT/b.md", sha256: "2")
-        _ = q.takeNext(now: t0)
-        q.freeze(path: "01_IMT/b.md", sha256: "2", message: "x", now: t0)
+        let a = q.takeNext(now: t0)!
+        q.record(.rateLimited(retryAfter: 30), for: a, now: t0)
         let decoded = try JSONDecoder().decode(HubSyncQueue.self, from: JSONEncoder().encode(q))
-        XCTAssertEqual(decoded.jobs.map(\.path), ["01_IMT/a.md"])
+        XCTAssertEqual(decoded.jobs.map(\.path), ["01_IMT/a.md", "01_IMT/b.md"])
         XCTAssertTrue(decoded.inFlight.isEmpty)
-        XCTAssertEqual(decoded.frozen["01_IMT/b.md"]?.sha256, "2")
+        XCTAssertNil(decoded.pausedUntil)
     }
 
     func testRetryAfterParsingAndErrorClassification() {
@@ -327,7 +341,6 @@ final class HubSyncQueueTests: XCTestCase {
         XCTAssertEqual(error.displayMessage, "Erreur 422 : chemin hors périmètre.")
         XCTAssertFalse(error.isTransient)
         XCTAssertTrue(VaultHubClient.httpError(status: 503, data: Data(), headers: nil).isTransient)
-        XCTAssertTrue(VaultHubClient.httpError(status: 429, data: Data(), headers: nil).isTransient)
         XCTAssertTrue(VaultHubClient.httpError(status: 401, data: Data(), headers: nil).isAuthFailure)
         XCTAssertTrue(VaultHubClient.httpError(status: 403, data: Data(), headers: nil).isSetupFailure)
         XCTAssertFalse(VaultHubClient.httpError(status: 413, data: Data(), headers: nil).isSetupFailure)
