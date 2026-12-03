@@ -88,7 +88,7 @@ final class HubSyncCoordinator: ObservableObject {
     /// Bumped by `stop()`: a pass or upload started under an older generation drops its result.
     private var generation = 0
 
-    private var client: HubClient?
+    private var client: VaultHubClient?
     private var watcher: VaultWatcher?
     private var pathMonitor: NWPathMonitor?
     private var networkWasSatisfied = true
@@ -132,7 +132,7 @@ final class HubSyncCoordinator: ObservableObject {
             return
         }
         generation += 1
-        client = HubClient(baseURL: base, token: token, session: HubClient.makeSession())
+        client = VaultHubClient(baseURL: base, token: token, session: VaultHubClient.makeSession())
         loadState()
         isRunning = true
         globalError = nil
@@ -390,7 +390,7 @@ final class HubSyncCoordinator: ObservableObject {
             if queue.pendingCount == 0 && !trashBlocked { lastSync = Date() }
             hubSyncLog.info("pass: \(plan.puts.count, privacy: .public) puts, \(moves.count, privacy: .public) moves, \(trashes.count, privacy: .public) trashed")
             pump()
-        } catch let error as HubClientError {
+        } catch let error as VaultHubClientError {
             guard gen == generation else { return }
             handlePassFailure(error)
         } catch {
@@ -399,7 +399,7 @@ final class HubSyncCoordinator: ObservableObject {
         }
     }
 
-    private func handlePassFailure(_ error: HubClientError) {
+    private func handlePassFailure(_ error: VaultHubClientError) {
         lastPassSucceeded = false
         globalError = error.displayMessage
         hubSyncLog.error("pass failed: \(error.displayMessage, privacy: .public)")
@@ -452,7 +452,7 @@ final class HubSyncCoordinator: ObservableObject {
             hubChangedSinceManifest = true
             if passRunning { completedDuringPass[job.path] = job.sha256 }
             hubSyncLog.info("put \(response?.action ?? "ok", privacy: .public)")
-        } catch let error as HubClientError {
+        } catch let error as VaultHubClientError {
             if gen == generation {
                 await handleUploadFailure(job, error)
             } else {
@@ -468,7 +468,7 @@ final class HubSyncCoordinator: ObservableObject {
         afterUpload()
     }
 
-    private func handleUploadFailure(_ job: HubUploadJob, _ error: HubClientError) async {
+    private func handleUploadFailure(_ job: HubUploadJob, _ error: VaultHubClientError) async {
         let now = Date()
         if error.isSetupFailure {
             queue.retryLater(path: job.path, now: now, retryAfter: HubSyncQueue.maxBackoff, message: error.displayMessage)

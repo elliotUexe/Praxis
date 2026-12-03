@@ -287,16 +287,16 @@ final class HubSyncQueueTests: XCTestCase {
     }
 
     func testRetryAfterParsingAndErrorClassification() {
-        XCTAssertEqual(HubClient.parseRetryAfter("12"), 12)
-        XCTAssertNil(HubClient.parseRetryAfter("bientôt"))
+        XCTAssertEqual(VaultHubClient.parseRetryAfter("12"), 12)
+        XCTAssertNil(VaultHubClient.parseRetryAfter("bientôt"))
         let body = Data(#"{"detail":"x","message":"Erreur 422 : chemin hors périmètre."}"#.utf8)
-        let error = HubClient.httpError(status: 422, data: body, headers: nil)
+        let error = VaultHubClient.httpError(status: 422, data: body, headers: nil)
         XCTAssertEqual(error.displayMessage, "Erreur 422 : chemin hors périmètre.")
         XCTAssertFalse(error.isTransient)
-        XCTAssertTrue(HubClient.httpError(status: 503, data: Data(), headers: nil).isTransient)
-        XCTAssertTrue(HubClient.httpError(status: 429, data: Data(), headers: nil).isTransient)
-        XCTAssertTrue(HubClient.httpError(status: 401, data: Data(), headers: nil).isAuthFailure)
-        XCTAssertTrue(HubClient.httpError(status: 403, data: Data(), headers: nil).isSetupFailure)
-        XCTAssertFalse(HubClient.httpError(status: 413, data: Data(), headers: nil).isSetupFailure)
+        XCTAssertTrue(VaultHubClient.httpError(status: 503, data: Data(), headers: nil).isTransient)
+        XCTAssertTrue(VaultHubClient.httpError(status: 429, data: Data(), headers: nil).isTransient)
+        XCTAssertTrue(VaultHubClient.httpError(status: 401, data: Data(), headers: nil).isAuthFailure)
+        XCTAssertTrue(VaultHubClient.httpError(status: 403, data: Data(), headers: nil).isSetupFailure)
+        XCTAssertFalse(VaultHubClient.httpError(status: 413, data: Data(), headers: nil).isSetupFailure)
     }
 }

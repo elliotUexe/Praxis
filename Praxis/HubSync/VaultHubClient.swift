@@ -1,7 +1,7 @@
 import Foundation
 import UniformTypeIdentifiers
 
-enum HubClientError: Error, Equatable {
+enum VaultHubClientError: Error, Equatable {
     /// No route, timeout, refused connection: wait and retry.
     case network(String)
     case http(status: Int, message: String, retryAfter: TimeInterval?)
@@ -40,7 +40,7 @@ enum HubClientError: Error, Equatable {
 ///
 /// The token is read from the Keychain by the caller and only ever travels in the
 /// `Authorization` header: never logged, never in a URL.
-struct HubClient {
+struct VaultHubClient {
     let baseURL: URL
     let token: String
     let session: URLSession
@@ -76,7 +76,7 @@ struct HubClient {
         }
         request.setValue(Self.contentType(for: path), forHTTPHeaderField: "Content-Type")
         let (data, response) = try await perform { try await session.upload(for: request, fromFile: fileURL) }
-        guard let http = response as? HTTPURLResponse else { throw HubClientError.network("réponse non HTTP") }
+        guard let http = response as? HTTPURLResponse else { throw VaultHubClientError.network("réponse non HTTP") }
         guard (200..<300).contains(http.statusCode) else {
             throw Self.httpError(status: http.statusCode, data: data, headers: http)
         }
@@ -119,13 +119,13 @@ struct HubClient {
         do {
             return try await call()
         } catch let error as URLError {
-            throw HubClientError.network(error.localizedDescription)
+            throw VaultHubClientError.network(error.localizedDescription)
         }
     }
 
     private func decode<T: Decodable>(_ data: Data, _ response: URLResponse) throws -> T {
         guard let http = response as? HTTPURLResponse else {
-            throw HubClientError.network("réponse non HTTP")
+            throw VaultHubClientError.network("réponse non HTTP")
         }
         guard (200..<300).contains(http.statusCode) else {
             throw Self.httpError(status: http.statusCode, data: data, headers: http)
@@ -133,11 +133,11 @@ struct HubClient {
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
-            throw HubClientError.decoding(String(describing: error))
+            throw VaultHubClientError.decoding(String(describing: error))
         }
     }
 
-    static func httpError(status: Int, data: Data, headers: HTTPURLResponse?) -> HubClientError {
+    static func httpError(status: Int, data: Data, headers: HTTPURLResponse?) -> VaultHubClientError {
         let body = try? JSONDecoder().decode(HubErrorBody.self, from: data)
         let fallback: String
         switch status {

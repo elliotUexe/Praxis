@@ -168,7 +168,7 @@ targets:
       - path: Praxis/HubSync/HubSyncPaths.swift
       - path: Praxis/HubSync/HubSyncDiff.swift
       - path: Praxis/HubSync/HubSyncQueue.swift
-      - path: Praxis/HubSync/HubClient.swift
+      - path: Praxis/HubSync/VaultHubClient.swift
     settings:
       base:
         SWIFT_VERSION: 5.0
