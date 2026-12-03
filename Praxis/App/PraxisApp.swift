@@ -4,15 +4,29 @@ import SwiftData
 @main
 struct PraxisApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var session = AppSessionStore()
+    @StateObject private var session: AppSessionStore
     @StateObject private var transcription = LiveTranscriptionCoordinator()
-    @StateObject private var importCoordinator = ImportTranscriptionCoordinator()
+    @StateObject private var importCoordinator: ImportTranscriptionCoordinator
     @StateObject private var aiSummary = AISummaryCoordinator()
     @StateObject private var taskStore = TaskStoreCoordinator()
     @StateObject private var localLLM = LocalLLMCoordinator()
     @StateObject private var focusTimer = FocusTimerCoordinator()
     @StateObject private var updateChecker = UpdateCheckCoordinator()
     @StateObject private var mcpServer = MCPServerCoordinator()
+    @StateObject private var hubSync: HubSyncCoordinator
+
+    /// The hub sync starts with the app, not with a window: a recording launched from the
+    /// menu bar with the window closed must still hold its transcript back.
+    init() {
+        let session = AppSessionStore()
+        let importer = ImportTranscriptionCoordinator()
+        let hub = HubSyncCoordinator()
+        hub.bind(session: session, importer: importer)
+        hub.start()
+        _session = StateObject(wrappedValue: session)
+        _importCoordinator = StateObject(wrappedValue: importer)
+        _hubSync = StateObject(wrappedValue: hub)
+    }
 
     var body: some Scene {
         WindowGroup("Praxis", id: "main") {
@@ -26,6 +40,7 @@ struct PraxisApp: App {
                 .environmentObject(focusTimer)
                 .environmentObject(updateChecker)
                 .environmentObject(mcpServer)
+                .environmentObject(hubSync)
                 .modelContainer(taskStore.modelContainer)
                 .tint(.praxisAccent)
                 .task {

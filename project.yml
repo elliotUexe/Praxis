@@ -56,6 +56,7 @@ targets:
       - path: Praxis/AI
       - path: Praxis/Tasks
       - path: Praxis/MCP
+      - path: Praxis/HubSync
       - path: Praxis/Resources/Assets.xcassets
     info:
       path: Praxis/Resources/Info.plist
@@ -73,6 +74,11 @@ targets:
         # if a future macOS starts requiring it.
         NSSpeechRecognitionUsageDescription: "Praxis peut utiliser la reconnaissance vocale d'Apple, sur le Mac, pour transcrire vos cours."
         LSApplicationCategoryType: "public.app-category.productivity"
+        # Synchro hub: plain HTTP to the hub on the LAN or Tailscale (`fsociety:8130`,
+        # an IP). Local networking covers unqualified names, `.local` and IP addresses only;
+        # every other host still requires HTTPS.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     entitlements:
       path: Praxis/Resources/Praxis.entitlements
       properties:
@@ -149,3 +155,25 @@ targets:
         product: Tokenizers
       - package: SwiftHuggingFace
         product: HuggingFace
+
+  # Unit tests of the pure Synchro hub logic (paths, diff, queue). No app host: the
+  # sources are compiled straight into the bundle, so the tests never launch Praxis.
+  PraxisTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: PraxisTests
+      - path: Praxis/HubSync/HubSyncModels.swift
+      - path: Praxis/HubSync/HubSyncPaths.swift
+      - path: Praxis/HubSync/HubSyncDiff.swift
+      - path: Praxis/HubSync/HubSyncQueue.swift
+      - path: Praxis/HubSync/HubClient.swift
+    settings:
+      base:
+        SWIFT_VERSION: 5.0
+        PRODUCT_BUNDLE_IDENTIFIER: com.pierretranchand.PraxisTests
+        GENERATE_INFOPLIST_FILE: YES
+    scheme:
+      testTargets:
+        - PraxisTests

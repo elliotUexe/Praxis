@@ -7,7 +7,7 @@ import AppKit
 /// its five tab labels on top of one another in a single narrow box ("NÀLA…" over the
 /// Audio tab), and nothing in its public API sizes that bar.
 private enum SettingsTab: String, CaseIterable, Identifiable {
-    case audio, ia, vault, mcp, about
+    case audio, ia, vault, mcp, hub, about
 
     var id: String { rawValue }
 
@@ -17,6 +17,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         case .ia: return "IA"
         case .vault: return "Vault"
         case .mcp: return "MCP"
+        case .hub: return "Hub"
         case .about: return "À propos"
         }
     }
@@ -27,6 +28,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         case .ia: return "sparkles"
         case .vault: return "folder"
         case .mcp: return "point.3.connected.trianglepath.dotted"
+        case .hub: return "arrow.triangle.2.circlepath"
         case .about: return "info.circle"
         }
     }
@@ -123,6 +125,7 @@ struct SettingsView: View {
         case .ia: iaTab
         case .vault: vaultTab
         case .mcp: mcpTab
+        case .hub: HubSyncSettingsPane()
         case .about: aboutTab
         }
     }

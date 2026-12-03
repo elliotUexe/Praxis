@@ -28,6 +28,7 @@ struct ContentView: View {
     @EnvironmentObject private var updateChecker: UpdateCheckCoordinator
     @EnvironmentObject private var aiSummary: AISummaryCoordinator
     @EnvironmentObject private var taskStore: TaskStoreCoordinator
+    @EnvironmentObject private var hubSync: HubSyncCoordinator
     @Query(filter: #Predicate<PraxisTask> { $0.needsReview && !$0.isDone })
     private var needsReviewTasks: [PraxisTask]
 
@@ -152,6 +153,7 @@ struct ContentView: View {
                 .environmentObject(aiSummary)
                 .environmentObject(transcription)
                 .environmentObject(importCoordinator)
+                .environmentObject(hubSync)
         }
         .onAppear {
             // Only asked for when there is nothing usable to fall back on: an upgrade from a
@@ -173,6 +175,7 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
+            HubSyncStatusBadge()
             Button {
                 isSettingsPresented = true
             } label: {
