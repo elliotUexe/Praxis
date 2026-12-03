@@ -45,6 +45,8 @@ final class HubSyncCoordinator: ObservableObject {
     /// Blocks the whole sync (token, unreachable hub, scope): shown above the list.
     @Published private(set) var globalError: String?
     @Published private(set) var isOffline = false
+    /// The hub asked to slow down: uploads resume at this time, one at a time.
+    @Published private(set) var throttledUntil: Date?
 
     /// A recording, its stop, or an import transcription is running: `Transcriptions/`
     /// files wait. Fed by `bind(session:importer:)`, independent of any window.
@@ -388,7 +390,7 @@ final class HubSyncCoordinator: ObservableObject {
             lastPassSucceeded = true
             passFailures = 0
             if queue.pendingCount == 0 && !trashBlocked { lastSync = Date() }
-            hubSyncLog.info("pass: \(plan.puts.count, privacy: .public) puts, \(moves.count, privacy: .public) moves, \(trashes.count, privacy: .public) trashed")
+            hubSyncLog.notice("pass: \(plan.puts.count, privacy: .public) puts, \(moves.count, privacy: .public) moves, \(trashes.count, privacy: .public) trashed")
             pump()
         } catch let error as VaultHubClientError {
             guard gen == generation else { return }
@@ -421,6 +423,7 @@ final class HubSyncCoordinator: ObservableObject {
         }
         inFlightCount = queue.inFlight.count
         isSyncing = inFlightCount > 0 || passRunning
+        if let until = throttledUntil, until <= now { throttledUntil = nil }
         scheduleWake()
         refreshPublished()
     }
@@ -471,13 +474,23 @@ final class HubSyncCoordinator: ObservableObject {
     private func handleUploadFailure(_ job: HubUploadJob, _ error: VaultHubClientError) async {
         let now = Date()
         if error.isSetupFailure {
-            queue.retryLater(path: job.path, now: now, retryAfter: HubSyncQueue.maxBackoff, message: error.displayMessage)
+            queue.throttle(path: job.path, now: now, retryAfter: HubSyncQueue.maxBackoff)
             globalError = error.displayMessage
             lastPassSucceeded = false
         } else if error.isTransient {
             var retryAfter: TimeInterval?
-            if case .http(_, _, let ra) = error { retryAfter = ra }
-            queue.retryLater(path: job.path, now: now, retryAfter: retryAfter, message: error.displayMessage)
+            var isServerError = false
+            if case .http(let status, _, let ra) = error {
+                retryAfter = ra
+                isServerError = status >= 500
+            }
+            // 429 and network: the whole queue pauses, the file keeps its place.
+            queue.throttle(path: job.path, now: now, retryAfter: retryAfter)
+            // 5xx may be this file's fault: it also waits on its own, so one bad file
+            // never stalls the rest once the pause is over.
+            if isServerError {
+                queue.retryLater(path: job.path, now: now, retryAfter: retryAfter, message: error.displayMessage)
+            }
         } else if case .http(422, _, _) = error, await hasChangedSince(job) {
             // The file moved on between hashing and sending: not an error, the next pass
             // picks up the new content after its quiet period.
@@ -486,6 +499,7 @@ final class HubSyncCoordinator: ObservableObject {
         } else {
             queue.freeze(path: job.path, sha256: job.sha256, message: error.displayMessage, now: now)
         }
+        throttledUntil = queue.pausedUntil.flatMap { $0 > Date() ? $0 : nil }
         hubSyncLog.error("put failed: \(error.displayMessage, privacy: .public)")
     }
 
@@ -524,6 +538,7 @@ final class HubSyncCoordinator: ObservableObject {
         let decoder = JSONDecoder()
         if let data = try? Data(contentsOf: Self.queueFile), let q = try? decoder.decode(HubSyncQueue.self, from: data) {
             queue = q
+            queue.clearTransientErrors()
         }
         if let data = try? Data(contentsOf: Self.cacheFile),
            let c = try? decoder.decode([String: HubHashCacheEntry].self, from: data) {

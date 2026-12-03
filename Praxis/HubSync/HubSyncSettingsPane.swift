@@ -117,6 +117,10 @@ struct HubSyncSettingsPane: View {
     private var statusText: String {
         guard hubSync.isRunning else { return "Arrêtée" }
         if hubSync.isOffline { return "Hors réseau · \(hubSync.pendingCount) en attente" }
+        if let until = hubSync.throttledUntil {
+            let time = until.formatted(date: .omitted, time: .standard)
+            return "Le hub limite le débit : reprise à \(time) · \(hubSync.pendingCount) en attente"
+        }
         if hubSync.pendingCount > 0 {
             return "\(hubSync.pendingCount) en attente · \(hubSync.inFlightCount) en cours d'envoi"
         }

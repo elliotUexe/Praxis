@@ -29,6 +29,18 @@ struct HubSyncQueue: Codable, Equatable {
     /// Not persisted: nothing is in flight after a relaunch.
     private(set) var inFlight: Set<String> = []
 
+    /// Whole-queue pause after a 429, a 5xx or a network failure: those say « the hub (or
+    /// the route to it) is saturated », not « this file is wrong ». Until 0.4.9.1 only the
+    /// failing file waited and the next one left at once, so the queue cycled through two
+    /// thousand files at the speed of the hub's 429 replies (~40 requests/s).
+    private(set) var pausedUntil: Date?
+    /// Uploads allowed at once right now: drops to 1 when the hub pushes back, climbs back
+    /// one step every `rampUpAfter` successes.
+    private(set) var concurrencyLimit = HubSyncQueue.maxConcurrent
+    private var consecutiveThrottles = 0
+    private var successStreak = 0
+    static let rampUpAfter = 10
+
     enum CodingKeys: String, CodingKey { case jobs, frozen }
 
     var pendingCount: Int { jobs.count }
@@ -56,7 +68,8 @@ struct HubSyncQueue: Codable, Equatable {
 
     /// The next job allowed to start now, marked in flight; nil if none.
     mutating func takeNext(now: Date, holding: (String) -> Bool = { _ in false }) -> HubUploadJob? {
-        guard inFlight.count < Self.maxConcurrent else { return nil }
+        guard inFlight.count < concurrencyLimit else { return nil }
+        if let pausedUntil, pausedUntil > now { return nil }
         guard let job = jobs.first(where: {
             !inFlight.contains($0.path) && ($0.notBefore ?? .distantPast) <= now && !holding($0.path)
         }) else { return nil }
@@ -68,9 +81,28 @@ struct HubSyncQueue: Codable, Equatable {
     mutating func complete(path: String, sha256: String) {
         inFlight.remove(path)
         jobs.removeAll { $0.path == path && $0.sha256 == sha256 }
+        consecutiveThrottles = 0
+        successStreak += 1
+        if successStreak >= Self.rampUpAfter, concurrencyLimit < Self.maxConcurrent {
+            concurrencyLimit += 1
+            successStreak = 0
+        }
     }
 
-    /// Transient failure (network, 429, 5xx): wait, then try again.
+    /// The hub (or the network) pushed back: the whole queue waits `retryAfter`, or an
+    /// exponential delay, then resumes one upload at a time. The job keeps its place.
+    mutating func throttle(path: String, now: Date, retryAfter: TimeInterval? = nil) {
+        inFlight.remove(path)
+        consecutiveThrottles += 1
+        successStreak = 0
+        concurrencyLimit = 1
+        let wait = retryAfter ?? Self.backoff(attempts: consecutiveThrottles)
+        let until = now.addingTimeInterval(max(1, wait))
+        if let current = pausedUntil, current > until { return }
+        pausedUntil = until
+    }
+
+    /// Per-file wait (a 5xx that may be this file's fault), on top of `throttle`.
     mutating func retryLater(path: String, now: Date, retryAfter: TimeInterval? = nil, message: String? = nil) {
         inFlight.remove(path)
         guard let index = jobs.firstIndex(where: { $0.path == path }) else { return }
@@ -98,6 +130,16 @@ struct HubSyncQueue: Codable, Equatable {
         frozen = frozen.filter { paths.contains($0.key) }
     }
 
+    /// At launch: waits and messages left by an earlier run (the 0.4.9.1 429 storm marked
+    /// hundreds of files) mean nothing now.
+    mutating func clearTransientErrors() {
+        for i in jobs.indices {
+            jobs[i].attempts = 0
+            jobs[i].notBefore = nil
+            jobs[i].lastError = nil
+        }
+    }
+
     /// Token or URL changed: refusals from the old setup no longer mean anything.
     mutating func clearFrozen() {
         frozen = [:]
@@ -106,11 +148,17 @@ struct HubSyncQueue: Codable, Equatable {
     /// The network came back: every waiting job may go now.
     mutating func resetBackoff() {
         for i in jobs.indices { jobs[i].notBefore = nil }
+        // A pause the hub asked for (429) is not lifted by the network coming back, but a
+        // network failure pause is: both are covered by keeping one upload at a time.
+        pausedUntil = nil
+        consecutiveThrottles = 0
+        concurrencyLimit = 1
     }
 
     /// When the earliest waiting job becomes eligible; nil if one is eligible now or none waits.
     func nextWake(now: Date) -> Date? {
-        let waiting = jobs.filter { !inFlight.contains($0.path) }.compactMap(\.notBefore).filter { $0 > now }
+        var waiting = jobs.filter { !inFlight.contains($0.path) }.compactMap(\.notBefore).filter { $0 > now }
+        if let pausedUntil, pausedUntil > now, !jobs.isEmpty { waiting.append(pausedUntil) }
         return waiting.min()
     }
 

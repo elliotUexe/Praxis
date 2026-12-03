@@ -252,6 +252,39 @@ final class HubSyncQueueTests: XCTestCase {
         XCTAssertEqual(HubSyncQueue.backoff(attempts: 50), HubSyncQueue.maxBackoff)
     }
 
+    func testThrottlePausesTheWholeQueueThenRampsUp() {
+        var q = HubSyncQueue()
+        for i in 0..<30 { q.enqueue(path: "01_IMT/\(i).md", sha256: "\(i)") }
+        let first = q.takeNext(now: t0)!
+        q.throttle(path: first.path, now: t0, retryAfter: 20)
+        // Nothing else leaves while the hub asked to wait: no storm through the queue.
+        XCTAssertNil(q.takeNext(now: t0.addingTimeInterval(19)))
+        XCTAssertEqual(q.nextWake(now: t0), t0.addingTimeInterval(20))
+        // Then one at a time, the throttled file first (it kept its place).
+        let resumed = q.takeNext(now: t0.addingTimeInterval(20))
+        XCTAssertEqual(resumed?.path, first.path)
+        XCTAssertNil(q.takeNext(now: t0.addingTimeInterval(20)))
+        XCTAssertEqual(q.concurrencyLimit, 1)
+        q.complete(path: resumed!.path, sha256: resumed!.sha256)
+        for _ in 1..<HubSyncQueue.rampUpAfter {
+            let job = q.takeNext(now: t0.addingTimeInterval(21))!
+            q.complete(path: job.path, sha256: job.sha256)
+        }
+        XCTAssertEqual(q.concurrencyLimit, 2)
+    }
+
+    func testThrottleWithoutRetryAfterBacksOffExponentially() {
+        var q = HubSyncQueue()
+        q.enqueue(path: "01_IMT/a.md", sha256: "1")
+        _ = q.takeNext(now: t0)
+        q.throttle(path: "01_IMT/a.md", now: t0)
+        XCTAssertEqual(q.pausedUntil, t0.addingTimeInterval(5))
+        _ = q.takeNext(now: t0.addingTimeInterval(5))
+        q.throttle(path: "01_IMT/a.md", now: t0.addingTimeInterval(5))
+        XCTAssertEqual(q.pausedUntil, t0.addingTimeInterval(15))
+        XCTAssertNil(q.jobs.first?.lastError)
+    }
+
     func testResetBackoffWhenNetworkReturns() {
         var q = HubSyncQueue()
         q.enqueue(path: "01_IMT/a.md", sha256: "1")
