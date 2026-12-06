@@ -29,6 +29,7 @@ struct ContentView: View {
     @EnvironmentObject private var aiSummary: AISummaryCoordinator
     @EnvironmentObject private var taskStore: TaskStoreCoordinator
     @EnvironmentObject private var hubSync: HubSyncCoordinator
+    @EnvironmentObject private var taskSnapshot: TaskSnapshotCoordinator
     @Query(filter: #Predicate<PraxisTask> { $0.needsReview && !$0.isDone })
     private var needsReviewTasks: [PraxisTask]
 
@@ -154,6 +155,15 @@ struct ContentView: View {
                 .environmentObject(transcription)
                 .environmentObject(importCoordinator)
                 .environmentObject(hubSync)
+                .environmentObject(taskSnapshot)
+        }
+        .handlesExternalEvents(preferring: ["praxis"], allowing: ["praxis"])
+        .onOpenURL { url in
+            // praxis://task/<id>: the Tâches section, then the task's own sheet.
+            guard let id = PraxisLink.taskID(from: url) else { return }
+            selectedSection = .tasks
+            taskStore.taskToOpen = id
+            NSApp.activate(ignoringOtherApps: true)
         }
         .onAppear {
             // Only asked for when there is nothing usable to fall back on: an upgrade from a

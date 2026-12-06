@@ -151,7 +151,11 @@ struct PraxisMCPTools: @unchecked Sendable {
             description: "Archive une tâche sans la supprimer : elle sort de toutes les listes et reste récupérable depuis « Tâches rejetées ». À utiliser pour retirer une tâche créée par erreur, pas pour marquer un travail fait.",
             inputSchema: [
                 "type": "object",
-                "properties": ["id": ["type": "string"], "reason": ["type": "string"]],
+                "properties": [
+                    "id": ["type": "string"],
+                    "reason": ["type": "string", "description": "Motif du rejet, conservé avec la tâche."],
+                    "duplicateOf": ["type": "string", "description": "Id de la tâche existante dont celle-ci est un doublon, le cas échéant."]
+                ],
                 "required": ["id"]
             ]
         )
@@ -362,8 +366,11 @@ struct PraxisMCPTools: @unchecked Sendable {
     private func rejectTask(_ arguments: [String: Value]) throws -> Any {
         let task = try findTask(arguments["id"]?.stringValue)
         let reason = arguments["reason"]?.stringValue
-        task.isRejected = true
-        task.needsReview = false
+        var duplicateOf: String?
+        if let raw = arguments["duplicateOf"]?.stringValue, !raw.isEmpty {
+            duplicateOf = try findTask(raw).id.uuidString
+        }
+        task.reject(reason: reason, duplicateOf: duplicateOf)
         trace("Archivée via MCP" + (reason.map { " : \($0)" } ?? "") + ".", on: task, markForReview: false)
         taskStore.save()
         return ["ok": true, "id": task.id.uuidString, "isRejected": true]

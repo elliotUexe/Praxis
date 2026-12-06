@@ -1,26 +1,21 @@
 import SwiftUI
 
-/// Réglages > Hub: switch, hub URL, token (Keychain only), state and errors.
+/// Réglages > steelmountain: the hub connection (URL, Keychain token) shared by the vault
+/// sync and the task snapshot, then one section for each.
 struct HubSyncSettingsPane: View {
     @EnvironmentObject private var hubSync: HubSyncCoordinator
+    @EnvironmentObject private var taskSnapshot: TaskSnapshotCoordinator
 
     @State private var enabled = HubSyncCoordinator.isEnabled
+    @State private var tasksEnabled = TaskSnapshotCoordinator.isEnabled
     @State private var urlText = HubSyncCoordinator.hubURLString
     @State private var tokenDraft = ""
     @State private var hasToken = (KeychainStore.get(HubSyncCoordinator.tokenKeychainKey)?.isEmpty == false)
 
     var body: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 10) {
-            Toggle("Synchro hub", isOn: $enabled)
-                .onChange(of: enabled) {
-                    HubSyncCoordinator.isEnabled = enabled
-                    if enabled { hubSync.restart() } else { hubSync.stop() }
-                }
-            Text("Envoie le dossier \(HubSyncPaths.syncedFolder) du vault vers le hub et le garde à jour. Sens unique : Praxis ne modifie jamais le vault.")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-
+            Text("Connexion").font(.headline)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Adresse du hub").font(.caption).foregroundStyle(.secondary)
                 HStack {
@@ -47,6 +42,7 @@ struct HubSyncSettingsPane: View {
                             KeychainStore.delete(HubSyncCoordinator.tokenKeychainKey)
                             hasToken = false
                             hubSync.stop()
+                            taskSnapshot.stop()
                         }
                         .controlSize(.small)
                     }
@@ -54,6 +50,21 @@ struct HubSyncSettingsPane: View {
             }
 
             Divider()
+
+            tasksSection
+
+            Divider()
+
+            Text("Synchro du vault").font(.headline)
+            Toggle("Envoyer le dossier \(HubSyncPaths.syncedFolder)", isOn: $enabled)
+                .onChange(of: enabled) {
+                    HubSyncCoordinator.isEnabled = enabled
+                    if enabled { hubSync.restart() } else { hubSync.stop() }
+                }
+            Text("Envoie le dossier \(HubSyncPaths.syncedFolder) du vault vers le hub et le garde à jour. Sens unique : Praxis ne modifie jamais le vault.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
 
             statusBlock
 
@@ -90,6 +101,51 @@ struct HubSyncSettingsPane: View {
 
             Spacer(minLength: 0)
         }
+        .padding(.trailing, 8)
+        }
+    }
+
+    private var tasksSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Tâches").font(.headline)
+            Toggle("Envoyer mes tâches", isOn: $tasksEnabled)
+                .onChange(of: tasksEnabled) {
+                    TaskSnapshotCoordinator.isEnabled = tasksEnabled
+                    if tasksEnabled { taskSnapshot.restart() } else { taskSnapshot.stop() }
+                }
+            Text("Toutes les tâches, archivées comprises, partent vers steelmountain 10 s après chaque changement, au lancement et toutes les heures. Le hub les lit sans jamais les modifier.")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(taskSnapshot.lastError != nil ? Color.orange : (taskSnapshot.isRunning ? Color.green : Color.secondary))
+                    .frame(width: 7, height: 7)
+                Text(tasksStatusText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let error = taskSnapshot.lastError {
+                Text(error)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Synchroniser maintenant") { taskSnapshot.syncNow() }
+                .disabled(!tasksEnabled || !hasToken)
+        }
+    }
+
+    private var tasksStatusText: String {
+        guard taskSnapshot.isRunning else { return "Arrêté" }
+        if taskSnapshot.isSending { return "Envoi…" }
+        guard let date = taskSnapshot.lastSuccess else { return "Jamais envoyé" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "fr_FR")
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .medium
+        let count = taskSnapshot.lastTaskCount.map { " (\($0) tâches)" } ?? ""
+        return "Dernier envoi réussi : \(formatter.string(from: date))\(count)"
     }
 
     private var statusBlock: some View {
@@ -148,6 +204,7 @@ struct HubSyncSettingsPane: View {
         HubSyncCoordinator.hubURLString = trimmed
         urlText = trimmed
         if enabled { hubSync.restart() }
+        if tasksEnabled { taskSnapshot.restart() }
     }
 
     private func saveToken() {
@@ -157,6 +214,7 @@ struct HubSyncSettingsPane: View {
         tokenDraft = ""
         hasToken = true
         if enabled { hubSync.restart() }
+        if tasksEnabled { taskSnapshot.restart() }
     }
 }
 

@@ -8,12 +8,13 @@ struct PraxisApp: App {
     @StateObject private var transcription = LiveTranscriptionCoordinator()
     @StateObject private var importCoordinator: ImportTranscriptionCoordinator
     @StateObject private var aiSummary = AISummaryCoordinator()
-    @StateObject private var taskStore = TaskStoreCoordinator()
+    @StateObject private var taskStore: TaskStoreCoordinator
     @StateObject private var localLLM = LocalLLMCoordinator()
     @StateObject private var focusTimer = FocusTimerCoordinator()
     @StateObject private var updateChecker = UpdateCheckCoordinator()
     @StateObject private var mcpServer = MCPServerCoordinator()
     @StateObject private var hubSync: HubSyncCoordinator
+    @StateObject private var taskSnapshot: TaskSnapshotCoordinator
 
     /// The hub sync starts with the app, not with a window: a recording launched from the
     /// menu bar with the window closed must still hold its transcript back.
@@ -26,6 +27,13 @@ struct PraxisApp: App {
         _session = StateObject(wrappedValue: session)
         _importCoordinator = StateObject(wrappedValue: importer)
         _hubSync = StateObject(wrappedValue: hub)
+
+        // Like the vault sync, the task snapshot lives with the app, not with a window.
+        let store = TaskStoreCoordinator()
+        let snapshot = TaskSnapshotCoordinator(taskStore: store)
+        snapshot.start()
+        _taskStore = StateObject(wrappedValue: store)
+        _taskSnapshot = StateObject(wrappedValue: snapshot)
     }
 
     var body: some Scene {
@@ -41,6 +49,7 @@ struct PraxisApp: App {
                 .environmentObject(updateChecker)
                 .environmentObject(mcpServer)
                 .environmentObject(hubSync)
+                .environmentObject(taskSnapshot)
                 .modelContainer(taskStore.modelContainer)
                 .tint(.praxisAccent)
                 .task {
@@ -49,6 +58,8 @@ struct PraxisApp: App {
                     await mcpServer.start(taskStore: taskStore)
                 }
         }
+        // `praxis://task/<id>` lands in the existing window instead of opening a second one.
+        .handlesExternalEvents(matching: ["praxis"])
 
         MenuBarExtra {
             MenuBarContentView()

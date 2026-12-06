@@ -9,6 +9,8 @@ final class TaskStoreCoordinator: ObservableObject {
     var modelContext: ModelContext { modelContainer.mainContext }
 
     @Published var lastError: String?
+    /// Set by a `praxis://task/<id>` link; the Tâches section opens that task and clears it.
+    @Published var taskToOpen: UUID?
     @Published private(set) var lastImportScanAt: Date?
     /// Courses whose folder could not be found. Surfaced as a banner rather than a blocking
     /// dialog: a folder that moved is no reason to stop someone reading their task list.

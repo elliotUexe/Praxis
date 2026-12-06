@@ -123,6 +123,22 @@ final class PraxisTask {
     /// rows to `false` automatically.
     var isRejected: Bool = false
     var createdAt: Date
+
+    // 0.4.10, for the snapshot sent to steelmountain. All optional with no stored default
+    // beyond nil: SwiftData adds the columns in place, and an older build ignores them.
+
+    /// When the task last left « À revoir » (accepted in triage). Nil for a task accepted
+    /// before 0.4.10: that moment was never recorded.
+    var acceptedAt: Date?
+    /// When it was rejected (archived), why, and which task it duplicates if that was the
+    /// reason. Cleared when the task is restored.
+    var rejectedAt: Date?
+    var rejectionReason: String?
+    var duplicateOfTaskID: String?
+    /// Set only on tasks that came from a hub proposal: the hub's action id and the revision
+    /// of that proposal, so the hub never proposes the same thing twice.
+    var hubActionId: String?
+    var hubRevision: Int?
     var updatedAt: Date
     var completedAt: Date?
 
@@ -208,6 +224,32 @@ final class PraxisTask {
         subtasks
             .filter { !$0.isDone && $0.dueDate != nil }
             .min { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
+    }
+
+    /// Leaving « À revoir »: the acceptance is dated, for the snapshot.
+    func accept(at date: Date = Date()) {
+        needsReview = false
+        acceptedAt = date
+        updatedAt = date
+    }
+
+    /// Archives the task, keeping why and when.
+    func reject(reason: String?, duplicateOf: String? = nil, at date: Date = Date()) {
+        isRejected = true
+        needsReview = false
+        rejectedAt = date
+        let trimmed = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        rejectionReason = (trimmed?.isEmpty ?? true) ? nil : trimmed
+        duplicateOfTaskID = duplicateOf
+        updatedAt = date
+    }
+
+    func restoreFromRejection(at date: Date = Date()) {
+        isRejected = false
+        rejectedAt = nil
+        rejectionReason = nil
+        duplicateOfTaskID = nil
+        updatedAt = date
     }
 
     var hasSubtaskPastDeadline: Bool {

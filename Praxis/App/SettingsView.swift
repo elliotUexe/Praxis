@@ -17,7 +17,7 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
         case .ia: return "IA"
         case .vault: return "Vault"
         case .mcp: return "MCP"
-        case .hub: return "Hub"
+        case .hub: return "steelmountain"
         case .about: return "À propos"
         }
     }
@@ -103,7 +103,8 @@ struct SettingsView: View {
                         Text(tab.title)
                             .font(.caption)
                     }
-                    .frame(width: 72, height: 44)
+                    .frame(minWidth: 72, minHeight: 44)
+                    .padding(.horizontal, tab == .hub ? 6 : 0)
                     .contentShape(Rectangle())
                     .foregroundStyle(selectedTab == tab ? Color.praxisAccent : Color.secondary)
                     .background(

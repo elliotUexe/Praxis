@@ -60,6 +60,61 @@ project.yml       source de vérité du projet Xcode (xcodegen)
 - Vault Obsidian : `~/Documents/Obsidian` (`VaultPaths.root`) — export manuel des tâches, dossiers de cours, cache de planning.
 - Clés API (Gemini/Claude) : Trousseau macOS (Keychain), jamais en clair sur disque.
 
+## steelmountain
+
+Réglages > steelmountain relie Praxis au hub personnel (fsociety, `http://fsociety:8130` via Tailscale). Une seule URL et un seul jeton, rangé dans le Trousseau macOS (jamais dans le dépôt, les journaux ou les UserDefaults), servent aux deux envois. **Praxis reste la source de vérité : le hub ne modifie rien.**
+
+**Synchro du vault** (« Envoyer le dossier 01_IMT ») : envoi à sens unique du dossier `01_IMT` vers `/v1/vault/*`. Les transcriptions ne partent qu'une fois la transcription terminée. Politique d'envoi convenue avec le hub : 3 envois simultanés au plus, départs cadencés sous le quota de 1 200 requêtes/min, un 429 suspend toute la file (`Retry-After` + 0 à 1 s, sinon 2, 4, 8… plafonnés à 60 s), 5 essais puis « à renvoyer » au cycle suivant.
+
+**Instantané des tâches** (« Envoyer mes tâches ») : `PUT /v1/praxis/snapshot` avec `Authorization: Bearer`, `Content-Type: application/json` et `X-Snapshot-Sha256` (SHA-256 du corps). Toutes les tâches partent à chaque fois, archivées et rejetées comprises : pas de file, seul le dernier état voyage.
+
+Déclencheurs : 10 s après le premier enregistrement d'un contexte SwiftData (vues, triage, serveur MCP, suppressions comprises), au lancement, toutes les heures, et « Synchroniser maintenant ». Un état identique au dernier accepté n'est pas renvoyé (empreinte = SHA-256 de l'instantané sans `generated_at`), sauf par le battement horaire.
+
+Erreurs : réseau, 408, 429 et 5xx sont réessayés (`Retry-After`, sinon 2, 4, 8… plafonnés à 60 s, plus 0 à 1 s), et le retour du réseau relance l'envoi. 401 arrête tout jusqu'au changement de jeton. 403 et 404 (« accès aux tâches pas encore activé sur steelmountain », jeton sans le scope `tasks:ecole` ou route absente) ne sont redemandés qu'au battement horaire et au lancement. Les autres refus attendent le prochain changement.
+
+### Format de l'instantané (contrat, `schema: 1`)
+
+Clés triées, `/` non échappés, nulls explicites. Instants en ISO 8601 avec le décalage du fuseau (`2026-12-06T14:03:00+01:00`), jours en `AAAA-MM-JJ`. Tâches triées par `id`.
+
+```json
+{
+  "schema": 1,
+  "generated_at": "…",
+  "app_version": "0.4.10",
+  "tasks": [{
+    "id": "UUID",
+    "title": "…",
+    "type": "rendu | revisionDS | revisionFond | blocage | anticipation",
+    "status": "todo | review | done | rejected",
+    "course": { "vault_dir": "01_IMT/2A/INP/Automatique", "name": "Automatique" },
+    "due": "AAAA-MM-JJ", "due_at": null,
+    "notes": "…",
+    "origin": "manual | recording | mcp | import | hub",
+    "hub_action_id": null, "hub_revision": null,
+    "created_at": "…", "updated_at": "…", "accepted_at": "…", "completed_at": null,
+    "subtasks": [{ "id": "UUID", "title": "…", "duration_min": 30, "done": false, "order": 1, "scheduled": null }],
+    "work_sessions": [{ "start": "…", "end": "…", "calendar_event_id": null, "subtask_id": null }],
+    "focus": { "sessions": 2, "minutes": 35, "last_at": "…" },
+    "extra": { }
+  }],
+  "rejected_hub_actions": [{ "hub_action_id": "…", "at": "…", "reason": "…", "duplicate_of": null }]
+}
+```
+
+Correspondances :
+
+- `status` : rejetée → `rejected`, sinon terminée → `done`, sinon à relire → `review`, sinon `todo`. Les booléens bruts restent dans `extra` (`is_done`, `needs_review`, `is_rejected`).
+- `origin` : présence d'un `hub_action_id` → `hub` ; `mcp` → `mcp` ; `skill_externe…` → `import` ; `llm_local` ou tâche liée à une transcription → `recording` ; sinon `manual`. La valeur brute est dans `extra.origin_raw`.
+- `accepted_at` : date d'acceptation au triage ; une tâche saisie à la main (ni à relire, ni venue du hub) est acceptée à sa création.
+- `due_at` : toujours `null`, les dates Praxis sont des jours. `subtasks[].scheduled` : toujours `null` et `work_sessions` vide tant que Praxis ne place pas de séances dans le calendrier.
+- `focus.minutes` : durée prévue d'une séance menée à terme, temps écoulé d'une séance arrêtée.
+- `rejected_hub_actions` : chaque tâche venue du hub et rejetée, avec le motif saisi au rejet (facultatif) et la tâche dont elle est le doublon (`reject_task` MCP, `duplicateOf`). Elle reste aussi dans `tasks` avec `status: "rejected"`.
+- `extra` : tout le reste, pour qu'aucune donnée ne se perde (priorité, estimations, date effective, blocage, attente, cours, sous-tâches détaillées, séances de concentration, commentaires, pièces jointes). Les pièces jointes n'y portent que des métadonnées (`id`, `name`, `type` MIME, `size`, `path` relatif au vault, `added_at`), jamais leur contenu : le hub refuse les corps de plus de 5 Mo.
+
+Un test (`testNoModelFieldForgotten`) compare le schéma SwiftData à la liste des champs exportés : un champ ajouté à un modèle sans être exporté le fait échouer.
+
+Chaque tâche s'ouvre dans Praxis par `praxis://task/<id>`, le lien que steelmountain affiche.
+
 ## Outils de diagnostic
 
 ```sh

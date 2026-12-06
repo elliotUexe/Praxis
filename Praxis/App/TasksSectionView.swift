@@ -46,6 +46,9 @@ struct TasksSectionView: View {
         }
         .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // `praxis://task/<id>` (from steelmountain): open that task, archived ones included.
+        .onAppear(perform: openRequestedTask)
+        .onChange(of: taskStore.taskToOpen) { openRequestedTask() }
         .sheet(item: $editingTask) { task in
             TaskFormSheet(existingTask: task)
                 .environmentObject(taskStore)
@@ -350,5 +353,16 @@ struct TasksSectionView: View {
         task.completedAt = task.isDone ? Date() : nil
         task.updatedAt = Date()
         taskStore.save()
+    }
+
+    private func openRequestedTask() {
+        guard let id = taskStore.taskToOpen else { return }
+        taskStore.taskToOpen = nil
+        let descriptor = FetchDescriptor<PraxisTask>(predicate: #Predicate { $0.id == id })
+        guard let task = try? taskStore.modelContext.fetch(descriptor).first else {
+            taskStore.lastError = "Tâche introuvable : \(id.uuidString)"
+            return
+        }
+        editingTask = task
     }
 }

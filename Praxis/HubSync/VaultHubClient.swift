@@ -83,6 +83,19 @@ struct VaultHubClient {
         return try? JSONDecoder().decode(HubPutResponse.self, from: data)
     }
 
+    /// `PUT /v1/praxis/snapshot`: the whole task list, already encoded. Any 2xx is a success.
+    func putSnapshot(body: Data, sha256: String) async throws {
+        var request = makeRequest("v1/praxis/snapshot", method: "PUT")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(sha256, forHTTPHeaderField: "X-Snapshot-Sha256")
+        request.httpBody = body
+        let (data, response) = try await perform { try await session.data(for: request) }
+        guard let http = response as? HTTPURLResponse else { throw VaultHubClientError.network("réponse non HTTP") }
+        guard (200..<300).contains(http.statusCode) else {
+            throw Self.httpError(status: http.statusCode, data: data, headers: http)
+        }
+    }
+
     func moves(_ moves: [HubMove]) async throws -> HubMovesResponse {
         try await postJSON("v1/vault/moves", body: ["moves": moves])
     }

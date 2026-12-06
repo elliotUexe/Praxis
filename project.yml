@@ -77,6 +77,10 @@ targets:
         # Synchro hub: plain HTTP to the hub on the LAN or Tailscale (`fsociety:8130`,
         # an IP). Local networking covers unqualified names, `.local` and IP addresses only;
         # every other host still requires HTTPS.
+        # praxis://task/<id> opens that task (links from steelmountain's « Tâches » tab).
+        CFBundleURLTypes:
+          - CFBundleURLName: com.pierretranchand.Praxis.task
+            CFBundleURLSchemes: [praxis]
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     entitlements:
@@ -169,6 +173,10 @@ targets:
       - path: Praxis/HubSync/HubSyncDiff.swift
       - path: Praxis/HubSync/HubSyncQueue.swift
       - path: Praxis/HubSync/VaultHubClient.swift
+      - path: Praxis/HubSync/TaskSnapshot.swift
+      - path: Praxis/Tasks/TaskModels.swift
+      - path: Praxis/Tasks/TaskScheduling.swift
+      - path: Praxis/Storage/VaultSettings.swift
     settings:
       base:
         SWIFT_VERSION: 5.0

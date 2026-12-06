@@ -20,6 +20,8 @@ struct TaskTriageView: View {
 
     @State private var selectedIndex = 0
     @State private var editingTask: PraxisTask?
+    @State private var taskBeingRejected: PraxisTask?
+    @State private var rejectionReasonDraft = ""
     // Fully qualified: this app also declares its own `FocusState` enum
     // (FocusTimerCoordinator.swift, for the concentration timer) which shadows SwiftUI's
     // `@FocusState` property wrapper within this module.
@@ -66,6 +68,21 @@ struct TaskTriageView: View {
                 .environmentObject(taskStore)
                 .environmentObject(localLLM)
                 .environmentObject(focusTimer)
+        }
+        .alert(
+            "Rejeter « \(taskBeingRejected?.title ?? "") » ?",
+            isPresented: Binding(
+                get: { taskBeingRejected != nil },
+                set: { if !$0 { taskBeingRejected = nil; isFocused = true } }
+            )
+        ) {
+            TextField("Motif (facultatif)", text: $rejectionReasonDraft)
+            Button("Rejeter", role: .destructive) {
+                if let task = taskBeingRejected { confirmReject(task, reason: rejectionReasonDraft) }
+            }
+            Button("Annuler", role: .cancel) { taskBeingRejected = nil }
+        } message: {
+            Text("La tâche est archivée, récupérable depuis « Tâches rejetées ».")
         }
     }
 
@@ -137,20 +154,25 @@ struct TaskTriageView: View {
 
     private func accept(_ task: PraxisTask) {
         withAnimation(.easeOut(duration: 0.3)) {
-            task.needsReview = false
-            task.updatedAt = Date()
+            task.accept()
         }
         taskStore.save()
         selectedIndex = min(selectedIndex, max(0, queue.count - 1))
     }
 
+    /// Asks for an optional reason first: it travels with the task to steelmountain, which
+    /// uses it to stop proposing the same thing.
     private func reject(_ task: PraxisTask) {
+        rejectionReasonDraft = ""
+        taskBeingRejected = task
+    }
+
+    private func confirmReject(_ task: PraxisTask, reason: String) {
         withAnimation(.easeOut(duration: 0.3)) {
-            task.isRejected = true
-            task.needsReview = false
-            task.updatedAt = Date()
+            task.reject(reason: reason)
         }
         taskStore.save()
+        taskBeingRejected = nil
         selectedIndex = min(selectedIndex, max(0, queue.count - 1))
     }
 }
@@ -204,8 +226,7 @@ struct RejectedTasksView: View {
     }
 
     private func restore(_ task: PraxisTask) {
-        task.isRejected = false
-        task.updatedAt = Date()
+        task.restoreFromRejection()
         taskStore.save()
     }
 
