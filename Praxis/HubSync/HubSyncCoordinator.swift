@@ -109,7 +109,7 @@ final class HubSyncCoordinator: ObservableObject {
     /// The vault is the parent of the course root setting (`~/Documents/Obsidian/01_IMT`).
     static var vaultRoot: URL { VaultSettings.root.standardizedFileURL.deletingLastPathComponent() }
 
-    private static var stateFolder: URL {
+    static var stateFolder: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Praxis", isDirectory: true)
             .appendingPathComponent("HubSync", isDirectory: true)

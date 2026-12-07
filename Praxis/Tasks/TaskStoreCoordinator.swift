@@ -15,6 +15,12 @@ final class TaskStoreCoordinator: ObservableObject {
     /// Courses whose folder could not be found. Surfaced as a banner rather than a blocking
     /// dialog: a folder that moved is no reason to stop someone reading their task list.
     @Published private(set) var unresolvedCourses: [Course] = []
+    /// Tasks whose form sheet is open: steelmountain's operations on them wait until it
+    /// closes, so a hub gesture never overwrites what is being typed.
+    @Published private(set) var editingTaskIDs: Set<UUID> = []
+
+    func beginEditing(_ id: UUID) { editingTaskIDs.insert(id) }
+    func endEditing(_ id: UUID) { editingTaskIDs.remove(id) }
 
     init() {
         let schema = Schema([Course.self, PraxisTask.self, RevisionBlock.self, TaskComment.self, Subtask.self, FocusSession.self, TaskAttachment.self])
@@ -39,6 +45,7 @@ final class TaskStoreCoordinator: ObservableObject {
 
         migrateHorizonDates()
         migrateCourses()
+        purgeTrash()
     }
 
     /// Moves `horizonDate` into `dueDate`, once, at launch. Until 0.4 an "Anticipation"
@@ -208,6 +215,43 @@ final class TaskStoreCoordinator: ObservableObject {
         )
         modelContext.insert(course)
         return course
+    }
+
+    /// Tasks in the Corbeille for longer than `PraxisTask.trashRetention` are deleted for
+    /// good. Run at launch.
+    func purgeTrash(now: Date = Date()) {
+        let limit = now.addingTimeInterval(-PraxisTask.trashRetention)
+        let descriptor = FetchDescriptor<PraxisTask>(predicate: #Predicate { $0.deletedAt != nil })
+        let expired = ((try? modelContext.fetch(descriptor)) ?? []).filter { ($0.deletedAt ?? now) < limit }
+        guard !expired.isEmpty else { return }
+        expired.forEach(modelContext.delete)
+        save()
+    }
+
+    /// « Supprimer » everywhere in Praxis: into the Corbeille, restorable for 30 days.
+    func moveToTrash(_ task: PraxisTask) {
+        task.moveToTrash()
+        save()
+    }
+
+    /// A course from a vault-relative path the hub sent (`01_IMT/2A/INP/Automatique`): an
+    /// existing course first, then the folder if it exists; nil otherwise (no course).
+    func course(forVaultDir vaultDir: String) -> Course? {
+        let folder = VaultSettings.root.standardizedFileURL.lastPathComponent
+        var relative = vaultDir.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if relative == folder { return nil }
+        if relative.hasPrefix(folder + "/") { relative.removeFirst(folder.count + 1) }
+        guard !relative.isEmpty else { return nil }
+        let path = relative
+        if let existing = try? modelContext.fetch(
+            FetchDescriptor<Course>(predicate: #Predicate { $0.relativePath == path || $0.id == path })
+        ).first {
+            return existing
+        }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: VaultSettings.url(forRelativePath: path).path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return nil }
+        return findOrCreateCourse(vaultPath: path)
     }
 
     func save() {

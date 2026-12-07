@@ -15,6 +15,7 @@ struct PraxisApp: App {
     @StateObject private var mcpServer = MCPServerCoordinator()
     @StateObject private var hubSync: HubSyncCoordinator
     @StateObject private var taskSnapshot: TaskSnapshotCoordinator
+    @StateObject private var hubInbox: HubInboxCoordinator
 
     /// The hub sync starts with the app, not with a window: a recording launched from the
     /// menu bar with the window closed must still hold its transcript back.
@@ -32,8 +33,12 @@ struct PraxisApp: App {
         let store = TaskStoreCoordinator()
         let snapshot = TaskSnapshotCoordinator(taskStore: store)
         snapshot.start()
+        // And the way back: steelmountain's inbox, acknowledged by that same snapshot.
+        let inbox = HubInboxCoordinator(taskStore: store, snapshot: snapshot)
+        inbox.start()
         _taskStore = StateObject(wrappedValue: store)
         _taskSnapshot = StateObject(wrappedValue: snapshot)
+        _hubInbox = StateObject(wrappedValue: inbox)
     }
 
     var body: some Scene {
@@ -50,6 +55,7 @@ struct PraxisApp: App {
                 .environmentObject(mcpServer)
                 .environmentObject(hubSync)
                 .environmentObject(taskSnapshot)
+                .environmentObject(hubInbox)
                 .modelContainer(taskStore.modelContainer)
                 .tint(.praxisAccent)
                 .task {

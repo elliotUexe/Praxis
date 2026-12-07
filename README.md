@@ -72,6 +72,14 @@ Déclencheurs : 10 s après le premier enregistrement d'un contexte SwiftData (v
 
 Erreurs : réseau, 408, 429 et 5xx sont réessayés (`Retry-After`, sinon 2, 4, 8… plafonnés à 60 s, plus 0 à 1 s), et le retour du réseau relance l'envoi. 401 arrête tout jusqu'au changement de jeton. 403 et 404 (« accès aux tâches pas encore activé sur steelmountain », jeton sans le scope `tasks:ecole` ou route absente) ne sont redemandés qu'au battement horaire et au lancement. Les autres refus attendent le prochain changement.
 
+**Relevé du hub** (« Recevoir les tâches du hub », activé par défaut, actif seulement avec « Envoyer mes tâches ») : `GET /v1/praxis/inbox`, même URL et même jeton. Au lancement, puis toutes les 90 s tant que l'app est ouverte (rien pendant la veille, un seul relevé à la fois), et avant l'instantané sur « Synchroniser maintenant ». ⌥ + clic sur ce bouton (comme le tout premier relevé d'une installation) ajoute `?include_claimed=true` pour tout re-télécharger. Après un relevé qui a servi quelque chose, Praxis sauvegarde puis envoie l'instantané sans attendre : c'est l'accusé de réception (le hub re-sert sous 24 h ce qui n'a pas été confirmé, d'où un traitement idempotent). Erreurs : réseau, 429 et 5xx silencieux, relevés espacés jusqu'à 15 min si les échecs s'enchaînent ; 401 arrête tout jusqu'au changement de jeton ; 403 et 404 seulement au lancement et toutes les heures.
+
+- `items`, propositions tirées des enregistrements : toujours dans « À revoir » (badge « hub », filtre « Venues du hub », citation, séance, bouton « Écouter », sous-tâches suggérées à ajouter une à une). Même `id` reçu plusieurs fois : une seule tâche ; une révision plus haute met à jour la tâche tant qu'elle est à revoir. Anti-doublon avec les tâches du même cours, ouvertes ou closes depuis 60 jours : titres normalisés égaux ou Jaccard sur les mots ≥ 0,6, et échéances à ± 3 jours ou absentes ; un doublon n'est pas créé et part dans `rejected_hub_actions` (`reason: "doublon"`). `cancel` retire une proposition encore à revoir (sans motif) ; acceptée, la tâche affiche « Annulée dans le hub » avec « Supprimer » ou « Garder » (`extra.hub_cancel_kept`).
+- `ops`, mes gestes sur la page Todo École : appliqués sans revue, dans l'ordre. `create` crée directement dans « À faire » (`origin` brute `hub_todo`, exportée `manual`, `hub_op_id` posé, sans anti-doublon). `complete` termine comme le bouton de Praxis ; `delete` envoie à la Corbeille. Praxis fait foi : si la tâche a été modifiée après `base_updated_at` (+ 1 s), rien n'est appliqué et `hub_ops` dit « tâche modifiée dans Praxis entre-temps » ; un `complete` sur une tâche introuvable est refusé (« tâche supprimée dans Praxis »), un `delete` sur une tâche introuvable est considéré fait. Une opération visant une tâche dont la fiche est ouverte attend sa fermeture.
+- L'état du relevé (résultats des opérations 7 jours / 500 au plus, doublons 90 jours, propositions retirées) est dans `~/Library/Application Support/Praxis/HubSync/inbox.json`.
+
+**Corbeille** : tout « Supprimer » de Praxis, et chaque `delete` venu du hub (avec un toast « Supprimée depuis le hub — Annuler » de 10 s), met la tâche à la Corbeille de la barre latérale : « Restaurer », « Vider la corbeille », purge automatique après 30 jours. Une tâche à la corbeille n'apparaît dans aucune liste ni dans l'instantané (pour le hub, absente = supprimée) ; restaurée, elle revient avec un `updated_at` neuf.
+
 ### Format de l'instantané (contrat, `schema: 1`)
 
 Clés triées, `/` non échappés, nulls explicites. Instants en ISO 8601 avec le décalage du fuseau (`2026-12-06T14:03:00+01:00`), jours en `AAAA-MM-JJ`. Tâches triées par `id`.
@@ -88,6 +96,7 @@ Clés triées, `/` non échappés, nulls explicites. Instants en ISO 8601 avec l
     "status": "todo | review | done | rejected",
     "course": { "vault_dir": "01_IMT/2A/INP/Automatique", "name": "Automatique" },
     "due": "AAAA-MM-JJ", "due_at": null,
+    "hub_op_id": null,
     "notes": "…",
     "origin": "manual | recording | mcp | import | hub",
     "hub_action_id": null, "hub_revision": null,
@@ -97,7 +106,8 @@ Clés triées, `/` non échappés, nulls explicites. Instants en ISO 8601 avec l
     "focus": { "sessions": 2, "minutes": 35, "last_at": "…" },
     "extra": { }
   }],
-  "rejected_hub_actions": [{ "hub_action_id": "…", "at": "…", "reason": "…", "duplicate_of": null }]
+  "rejected_hub_actions": [{ "hub_action_id": "…", "at": "…", "reason": "…", "duplicate_of": null }],
+  "hub_ops": [{ "id": "…", "status": "applied | conflict", "reason": null, "task_id": "UUID", "at": "…" }]
 }
 ```
 
@@ -106,9 +116,11 @@ Correspondances :
 - `status` : rejetée → `rejected`, sinon terminée → `done`, sinon à relire → `review`, sinon `todo`. Les booléens bruts restent dans `extra` (`is_done`, `needs_review`, `is_rejected`).
 - `origin` : présence d'un `hub_action_id` → `hub` ; `mcp` → `mcp` ; `skill_externe…` → `import` ; `llm_local` ou tâche liée à une transcription → `recording` ; sinon `manual`. La valeur brute est dans `extra.origin_raw`.
 - `accepted_at` : date d'acceptation au triage ; une tâche saisie à la main (ni à relire, ni venue du hub) est acceptée à sa création.
-- `due_at` : toujours `null`, les dates Praxis sont des jours. `subtasks[].scheduled` : toujours `null` et `work_sessions` vide tant que Praxis ne place pas de séances dans le calendrier.
+- `due_at` : `null` sauf quand le hub a fourni une heure (gardée tant que le jour ne change pas) ; Praxis planifie par jour. `subtasks[].scheduled` : toujours `null` et `work_sessions` vide tant que Praxis ne place pas de séances dans le calendrier.
 - `focus.minutes` : durée prévue d'une séance menée à terme, temps écoulé d'une séance arrêtée.
-- `rejected_hub_actions` : chaque tâche venue du hub et rejetée, avec le motif saisi au rejet (facultatif) et la tâche dont elle est le doublon (`reject_task` MCP, `duplicateOf`). Elle reste aussi dans `tasks` avec `status: "rejected"`.
+- `rejected_hub_actions` (90 jours) : chaque tâche venue du hub et rejetée, avec le motif saisi au rejet (facultatif) et la tâche dont elle est le doublon (`reject_task` MCP, `duplicateOf`), qui reste aussi dans `tasks` avec `status: "rejected"` ; plus les propositions écartées comme doublons à la réception (`reason: "doublon"`).
+- `hub_op_id` : l'opération `create` de la page Todo École qui a créé la tâche. `hub_ops` : résultat des opérations des 7 derniers jours (500 au plus), pour que le hub affiche la vraie raison d'un refus.
+- Une tâche à la corbeille n'est pas dans `tasks`.
 - `extra` : tout le reste, pour qu'aucune donnée ne se perde (priorité, estimations, date effective, blocage, attente, cours, sous-tâches détaillées, séances de concentration, commentaires, pièces jointes). Les pièces jointes n'y portent que des métadonnées (`id`, `name`, `type` MIME, `size`, `path` relatif au vault, `added_at`), jamais leur contenu : le hub refuse les corps de plus de 5 Mo.
 
 Un test (`testNoModelFieldForgotten`) compare le schéma SwiftData à la liste des champs exportés : un champ ajouté à un modèle sans être exporté le fait échouer.

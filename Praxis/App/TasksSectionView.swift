@@ -9,9 +9,9 @@ struct TasksSectionView: View {
     @EnvironmentObject private var taskStore: TaskStoreCoordinator
     @EnvironmentObject private var localLLM: LocalLLMCoordinator
     @EnvironmentObject private var focusTimer: FocusTimerCoordinator
-    @Query(filter: #Predicate<PraxisTask> { !$0.isRejected }, sort: \PraxisTask.createdAt, order: .reverse)
+    @Query(filter: #Predicate<PraxisTask> { !$0.isRejected && $0.deletedAt == nil }, sort: \PraxisTask.createdAt, order: .reverse)
     private var allTasks: [PraxisTask]
-    @Query(filter: #Predicate<PraxisTask> { $0.isRejected }, sort: \PraxisTask.updatedAt, order: .reverse)
+    @Query(filter: #Predicate<PraxisTask> { $0.isRejected && $0.deletedAt == nil }, sort: \PraxisTask.updatedAt, order: .reverse)
     private var rejectedTasks: [PraxisTask]
     @State private var isRejectedTasksPresented = false
 

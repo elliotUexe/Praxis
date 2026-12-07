@@ -18,7 +18,7 @@ struct AccueilSectionView: View {
     /// already filtered on the course Pierre tapped (owned by `ContentView`).
     @Binding var taskCourseFilter: String?
 
-    @Query(filter: #Predicate<PraxisTask> { !$0.isDone && !$0.isRejected }, sort: \PraxisTask.dueDate)
+    @Query(filter: #Predicate<PraxisTask> { !$0.isDone && !$0.isRejected && $0.deletedAt == nil }, sort: \PraxisTask.dueDate)
     private var openTasks: [PraxisTask]
 
     @State private var isTriagePresented = false

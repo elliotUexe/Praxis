@@ -1,13 +1,16 @@
 import SwiftUI
+import AppKit
 
 /// Réglages > steelmountain: the hub connection (URL, Keychain token) shared by the vault
 /// sync and the task snapshot, then one section for each.
 struct HubSyncSettingsPane: View {
     @EnvironmentObject private var hubSync: HubSyncCoordinator
     @EnvironmentObject private var taskSnapshot: TaskSnapshotCoordinator
+    @EnvironmentObject private var hubInbox: HubInboxCoordinator
 
     @State private var enabled = HubSyncCoordinator.isEnabled
     @State private var tasksEnabled = TaskSnapshotCoordinator.isEnabled
+    @State private var inboxEnabled = HubInboxCoordinator.isEnabled
     @State private var urlText = HubSyncCoordinator.hubURLString
     @State private var tokenDraft = ""
     @State private var hasToken = (KeychainStore.get(HubSyncCoordinator.tokenKeychainKey)?.isEmpty == false)
@@ -43,6 +46,7 @@ struct HubSyncSettingsPane: View {
                             hasToken = false
                             hubSync.stop()
                             taskSnapshot.stop()
+                            hubInbox.stop()
                         }
                         .controlSize(.small)
                     }
@@ -112,8 +116,18 @@ struct HubSyncSettingsPane: View {
                 .onChange(of: tasksEnabled) {
                     TaskSnapshotCoordinator.isEnabled = tasksEnabled
                     if tasksEnabled { taskSnapshot.restart() } else { taskSnapshot.stop() }
+                    // Receiving needs sending: the snapshot is what confirms receipt.
+                    if tasksEnabled && inboxEnabled { hubInbox.restart() } else { hubInbox.stop() }
                 }
-            Text("Toutes les tâches, archivées comprises, partent vers steelmountain 10 s après chaque changement, au lancement et toutes les heures. Le hub les lit sans jamais les modifier.")
+            Toggle("Recevoir les tâches du hub", isOn: $inboxEnabled)
+                .disabled(!tasksEnabled)
+                .onChange(of: inboxEnabled) {
+                    HubInboxCoordinator.isEnabled = inboxEnabled
+                    if inboxEnabled && tasksEnabled { hubInbox.restart() } else { hubInbox.stop() }
+                }
+            Text(tasksEnabled
+                 ? "Toutes les tâches, archivées comprises, partent vers steelmountain 10 s après chaque changement, au lancement et toutes les heures. En retour, Praxis relève le hub toutes les 90 s : ses propositions arrivent dans « À revoir », tes gestes de la page Todo École s'appliquent directement. Praxis reste la source de vérité."
+                 : "Recevoir demande d'envoyer : c'est l'envoi des tâches qui confirme au hub ce que Praxis a reçu.")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -131,9 +145,40 @@ struct HubSyncSettingsPane: View {
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button("Synchroniser maintenant") { taskSnapshot.syncNow() }
-                .disabled(!tasksEnabled || !hasToken)
+            if tasksEnabled && inboxEnabled {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(hubInbox.lastError != nil ? Color.orange : (hubInbox.isRunning ? Color.green : Color.secondary))
+                            .frame(width: 7, height: 7)
+                        Text(inboxStatusText(now: context.date))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let error = hubInbox.lastError {
+                    Text(error)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button("Synchroniser maintenant") {
+                // ⌥ + clic: « Tout re-télécharger » (everything not yet confirmed, reserved or not).
+                let everything = NSEvent.modifierFlags.contains(.option)
+                if inboxEnabled { hubInbox.syncNow(includeClaimed: everything) } else { taskSnapshot.syncNow() }
+            }
+            .disabled(!tasksEnabled || !hasToken)
+            .help("⌥ + clic : tout re-télécharger depuis le hub")
         }
+    }
+
+    private func inboxStatusText(now: Date) -> String {
+        guard hubInbox.isRunning else { return "Relevé du hub arrêté" }
+        if hubInbox.isPulling { return "Relevé du hub…" }
+        guard let date = hubInbox.lastSuccess else { return "Hub jamais relevé" }
+        let minutes = Int(now.timeIntervalSince(date) / 60)
+        return minutes < 1 ? "Dernier relevé du hub : à l'instant" : "Dernier relevé du hub : il y a \(minutes) min"
     }
 
     private var tasksStatusText: String {
@@ -205,6 +250,7 @@ struct HubSyncSettingsPane: View {
         urlText = trimmed
         if enabled { hubSync.restart() }
         if tasksEnabled { taskSnapshot.restart() }
+        if tasksEnabled && inboxEnabled { hubInbox.restart() }
     }
 
     private func saveToken() {
@@ -215,6 +261,7 @@ struct HubSyncSettingsPane: View {
         hasToken = true
         if enabled { hubSync.restart() }
         if tasksEnabled { taskSnapshot.restart() }
+        if tasksEnabled && inboxEnabled { hubInbox.restart() }
     }
 }
 

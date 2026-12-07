@@ -62,6 +62,10 @@ struct TaskFormSheet: View {
             Text(existingTask == nil ? "Nouvelle tâche" : "Modifier la tâche")
                 .font(.title3)
 
+            if let existingTask, existingTask.hubCancelledAt != nil, !existingTask.hubCancelKept {
+                hubCancelBanner(existingTask)
+            }
+
             typeSegmentedControl
 
             TextField("Titre", text: $title)
@@ -151,7 +155,14 @@ struct TaskFormSheet: View {
         }
         .padding()
         .frame(width: 420)
-        .onAppear { courseTree = CourseFolderTree.build() }
+        .onAppear {
+            courseTree = CourseFolderTree.build()
+            // steelmountain's operations on this task wait until the sheet closes.
+            if let existingTask { taskStore.beginEditing(existingTask.id) }
+        }
+        .onDisappear {
+            if let existingTask { taskStore.endEditing(existingTask.id) }
+        }
         .sheet(item: $focusTarget) { target in
             FocusTimerView(task: target.task, subtask: target.subtask)
                 .environmentObject(focusTimer)
@@ -520,6 +531,11 @@ struct TaskFormSheet: View {
         // Unconditional on purpose. Conditioning this on the type is what used to wipe a
         // date the moment a task was reclassified, silently and without warning.
         task.dueDate = hasDueDate ? dueDate : nil
+        // An hour from the hub only holds while the day is the same.
+        if let dueAt = task.dueAt,
+           task.dueDate.map({ !Calendar.current.isDate($0, inSameDayAs: dueAt) }) ?? true {
+            task.dueAt = nil
+        }
         task.priority = priority
         // Left alone once the task has subtasks: the field is hidden then, and writing it
         // would silently erase the estimate that comes back if the subtasks are removed.
@@ -536,10 +552,30 @@ struct TaskFormSheet: View {
         dismiss()
     }
 
+    /// The hub withdrew this proposal after it was accepted: the student decides.
+    private func hubCancelBanner(_ task: PraxisTask) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text("Annulée dans le hub").font(.caption)
+            Spacer()
+            Button("Supprimer", role: .destructive) { deleteTask() }
+                .controlSize(.small)
+            Button("Garder") {
+                task.hubCancelKept = true
+                task.updatedAt = Date()
+                taskStore.save()
+            }
+            .controlSize(.small)
+        }
+        .padding(8)
+        .background(Color.orange.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
     private func deleteTask() {
         guard let existingTask else { return }
-        taskStore.modelContext.delete(existingTask)
-        taskStore.save()
+        // Into the Corbeille, restorable for 30 days.
+        taskStore.moveToTrash(existingTask)
         dismiss()
     }
 }

@@ -7,11 +7,11 @@ struct MenuBarContentView: View {
     @EnvironmentObject private var transcription: LiveTranscriptionCoordinator
     @Environment(\.openWindow) private var openWindow
 
-    @Query(filter: #Predicate<PraxisTask> { $0.needsReview && !$0.isDone })
+    @Query(filter: #Predicate<PraxisTask> { $0.needsReview && !$0.isDone && !$0.isRejected && $0.deletedAt == nil })
     private var needsReviewTasks: [PraxisTask]
     /// Not filtered on `dueDate != nil` any more: a task whose only date sits on a subtask
     /// milestone has none of its own, and would have been invisible here.
-    @Query(filter: #Predicate<PraxisTask> { !$0.isDone && !$0.isRejected })
+    @Query(filter: #Predicate<PraxisTask> { !$0.isDone && !$0.isRejected && $0.deletedAt == nil })
     private var upcomingDueTasks: [PraxisTask]
 
     var body: some View {

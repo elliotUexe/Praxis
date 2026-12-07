@@ -106,6 +106,18 @@ struct VaultHubClient {
 
     // MARK: - Plumbing
 
+    /// Steelmountain's inbox: proposals and Pierre's own operations from the Todo École page.
+    /// `includeClaimed` asks again for everything not yet confirmed (recovery only).
+    func inbox(includeClaimed: Bool) async throws -> HubInboxResponse {
+        var request = makeRequest("v1/praxis/inbox", method: "GET")
+        if includeClaimed, var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false) {
+            components.queryItems = [URLQueryItem(name: "include_claimed", value: "true")]
+            request.url = components.url
+        }
+        let (data, response) = try await perform { try await session.data(for: request) }
+        return try decode(data, response)
+    }
+
     private func makeRequest(_ path: String, method: String) -> URLRequest {
         var request = URLRequest(url: baseURL.appendingPathComponent(path))
         request.httpMethod = method

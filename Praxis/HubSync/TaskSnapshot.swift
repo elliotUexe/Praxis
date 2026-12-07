@@ -41,19 +41,29 @@ enum HubSnapshotExporter {
         var coursesFolder: String
         var appVersion: String
         var generatedAt: Date
+        /// What the inbox recorded: results of Pierre's hub operations (`hub_ops`) and
+        /// proposals refused as duplicates (part of `rejected_hub_actions`).
+        var hubOps: [HubInboxState.OpResult] = []
+        var duplicates: [HubInboxState.Duplicate] = []
         var timeZone: TimeZone = .current
         /// File size of a vault-relative path, nil if unreadable. Metadata only: the
         /// contents of an attachment are never read or sent.
         var fileSize: (String) -> Int64? = { _ in nil }
     }
 
+    /// A rejected proposal stays in `rejected_hub_actions` this long.
+    static let rejectionRetention = HubInboxState.rejectionRetention
+
     // MARK: - Snapshot
 
     static func snapshot(tasks: [PraxisTask], focusSessions: [FocusSession], context: Context) -> [String: Any] {
         let sessionsByTask = Dictionary(grouping: focusSessions.filter { $0.linkedTask != nil }) { $0.linkedTask!.id }
-        let ordered = tasks.sorted { $0.id.uuidString < $1.id.uuidString }
-        let rejectedHub: [[String: Any]] = ordered.compactMap { task in
-            guard task.isRejected, let actionId = task.hubActionId else { return nil }
+        // A task in the Corbeille is absent: for the hub, that is what deleted means.
+        let ordered = tasks.filter { !$0.isInTrash }.sorted { $0.id.uuidString < $1.id.uuidString }
+        let oldest = context.generatedAt.addingTimeInterval(-rejectionRetention)
+        var rejectedHub: [[String: Any]] = ordered.compactMap { task in
+            guard task.isRejected, let actionId = task.hubActionId,
+                  (task.rejectedAt ?? task.updatedAt) >= oldest else { return nil }
             return [
                 "hub_action_id": actionId,
                 "at": nullable(task.rejectedAt.map { iso($0, context) }),
@@ -61,12 +71,20 @@ enum HubSnapshotExporter {
                 "duplicate_of": nullable(task.duplicateOfTaskID),
             ]
         }
+        rejectedHub += context.duplicates.filter { $0.at >= oldest }.map {
+            ["hub_action_id": $0.hubActionId, "at": iso($0.at, context), "reason": "doublon", "duplicate_of": $0.duplicateOf]
+        }
+        rejectedHub.sort { ($0["hub_action_id"] as? String ?? "") < ($1["hub_action_id"] as? String ?? "") }
+        let hubOps: [[String: Any]] = context.hubOps
+            .sorted { ($0.at, $0.id) < ($1.at, $1.id) }
+            .map { ["id": $0.id, "status": $0.status, "reason": nullable($0.reason), "task_id": nullable($0.taskId), "at": iso($0.at, context)] }
         return [
             "schema": schemaVersion,
             "generated_at": iso(context.generatedAt, context),
             "app_version": context.appVersion,
             "tasks": ordered.map { task(task: $0, focus: sessionsByTask[$0.id] ?? [], context: context) },
             "rejected_hub_actions": rejectedHub,
+            "hub_ops": hubOps,
         ]
     }
 
@@ -94,13 +112,14 @@ enum HubSnapshotExporter {
             "status": status(isRejected: task.isRejected, isDone: task.isDone, needsReview: task.needsReview),
             "course": course,
             "due": nullable(task.dueDate.map { day($0, context) }),
-            // Praxis dates are days (the form's picker keeps whatever time it was opened
-            // at, which means nothing): no deadline hour exists to send yet.
-            "due_at": NSNull(),
+            // Praxis plans by day (the form's picker keeps whatever time it was opened at,
+            // which means nothing): an hour exists only when the hub sent one.
+            "due_at": nullable(task.dueAt.map { iso($0, context) }),
             "notes": nullable(task.detail),
             "origin": origin(raw: task.origin, sourceTranscriptPath: task.sourceTranscriptPath, hubActionId: task.hubActionId),
             "hub_action_id": nullable(task.hubActionId),
             "hub_revision": nullable(task.hubRevision),
+            "hub_op_id": nullable(task.hubOpId),
             "created_at": iso(task.createdAt, context),
             "updated_at": iso(task.updatedAt, context),
             "accepted_at": nullable(acceptedAt.map { iso($0, context) }),
@@ -154,6 +173,10 @@ enum HubSnapshotExporter {
     ) -> [String: Any] {
         [
             "origin_raw": task.origin,
+            "hub_cancel_kept": task.hubCancelKept,
+            "hub_cancelled_at": nullable(task.hubCancelledAt.map { iso($0, context) }),
+            "hub_subtask_hints": task.hubSubtaskHints,
+            "hub_source": nullable(task.hubSourceJSON),
             "is_done": task.isDone,
             "needs_review": task.needsReview,
             "is_rejected": task.isRejected,
@@ -246,6 +269,9 @@ enum HubSnapshotExporter {
             "estimatedDurationMinutes", "priorityRaw", "scheduledBlocks", "blockedReason", "waitingOn",
             "horizonDate", "comments", "subtasks", "attachments", "acceptedAt", "rejectedAt",
             "rejectionReason", "duplicateOfTaskID", "hubActionId", "hubRevision",
+            // `deletedAt`: a task in the Corbeille is left out, which is how it is exported.
+            "deletedAt", "hubOpId", "hubCancelledAt", "hubCancelKept", "dueAt", "hubSourceJSON",
+            "hubSubtaskHintsJSON",
         ],
         "Subtask": ["id", "title", "estimatedMinutes", "dueDate", "isDone", "order", "origin", "parentTask", "priorityRaw"],
         "FocusSession": ["id", "startedAt", "plannedDurationMinutes", "completedAt", "wasCompleted", "linkedTask", "linkedSubtask"],

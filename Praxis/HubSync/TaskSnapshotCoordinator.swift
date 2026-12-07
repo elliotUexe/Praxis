@@ -119,6 +119,14 @@ final class TaskSnapshotCoordinator: ObservableObject {
         send(force: true)
     }
 
+    /// The inbox applied something: the snapshot is its acknowledgement, so it leaves now
+    /// rather than after the 10 s debounce. A wait the hub imposed (429) still holds.
+    func sendNow() {
+        guard isRunning, !blockedUntilTokenChange, !waitingForHeartbeat, retryTimer == nil else { return }
+        debounceTimer?.invalidate(); debounceTimer = nil
+        send(force: true)
+    }
+
     // MARK: - Triggers
 
     private func contextDidSave() {
@@ -238,10 +246,13 @@ final class TaskSnapshotCoordinator: ObservableObject {
         let tasks = try context.fetch(FetchDescriptor<PraxisTask>())
         let sessions = try context.fetch(FetchDescriptor<FocusSession>())
         let vaultRoot = HubSyncCoordinator.vaultRoot
+        let inbox = HubInboxStore.load()
         let exportContext = HubSnapshotExporter.Context(
             coursesFolder: VaultSettings.root.standardizedFileURL.lastPathComponent,
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?",
             generatedAt: Date(),
+            hubOps: inbox.opResults,
+            duplicates: inbox.duplicates,
             fileSize: { path in
                 let attributes = try? FileManager.default.attributesOfItem(atPath: vaultRoot.appendingPathComponent(path).path)
                 return (attributes?[.size] as? NSNumber)?.int64Value

@@ -9,6 +9,7 @@ enum AppSection: String, CaseIterable, Identifiable {
     case accueil = "Accueil"
     case recording = "Enregistrement"
     case tasks = "Tâches"
+    case trash = "Corbeille"
 
     var id: String { rawValue }
 
@@ -17,6 +18,7 @@ enum AppSection: String, CaseIterable, Identifiable {
         case .accueil: return "house"
         case .recording: return "waveform"
         case .tasks: return "checklist"
+        case .trash: return "trash"
         }
     }
 }
@@ -30,7 +32,10 @@ struct ContentView: View {
     @EnvironmentObject private var taskStore: TaskStoreCoordinator
     @EnvironmentObject private var hubSync: HubSyncCoordinator
     @EnvironmentObject private var taskSnapshot: TaskSnapshotCoordinator
-    @Query(filter: #Predicate<PraxisTask> { $0.needsReview && !$0.isDone })
+    @EnvironmentObject private var hubInbox: HubInboxCoordinator
+    @Query(filter: #Predicate<PraxisTask> { $0.deletedAt != nil })
+    private var trashedTasks: [PraxisTask]
+    @Query(filter: #Predicate<PraxisTask> { $0.needsReview && !$0.isDone && !$0.isRejected && $0.deletedAt == nil })
     private var needsReviewTasks: [PraxisTask]
 
     @State private var selectedSection: AppSection? = .accueil
@@ -109,6 +114,12 @@ struct ContentView: View {
                                 .background(Color.orange.opacity(0.25))
                                 .clipShape(Capsule())
                         }
+                        if section == .trash, !trashedTasks.isEmpty {
+                            Spacer()
+                            Text("\(trashedTasks.count)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .tag(section)
                 }
@@ -135,6 +146,8 @@ struct ContentView: View {
                 RecordingSectionView()
             case .tasks:
                 TasksSectionView(courseFilter: $taskCourseFilter)
+            case .trash:
+                TrashView()
             }
         }
         .frame(minWidth: 760, minHeight: 520)
@@ -156,7 +169,9 @@ struct ContentView: View {
                 .environmentObject(importCoordinator)
                 .environmentObject(hubSync)
                 .environmentObject(taskSnapshot)
+                .environmentObject(hubInbox)
         }
+        .overlay(alignment: .bottom) { hubTrashToast }
         .handlesExternalEvents(preferring: ["praxis"], allowing: ["praxis"])
         .onOpenURL { url in
             // praxis://task/<id>: the Tâches section, then the task's own sheet.
@@ -169,6 +184,30 @@ struct ContentView: View {
             // Only asked for when there is nothing usable to fall back on: an upgrade from a
             // previous version keeps working without ever seeing this.
             if !VaultSettings.isRootReachable { isVaultSetupPresented = true }
+        }
+    }
+
+    /// « Supprimée depuis le hub — Annuler », 10 s after a hub « delete ».
+    @ViewBuilder
+    private var hubTrashToast: some View {
+        if !hubInbox.recentlyTrashed.isEmpty {
+            let count = hubInbox.recentlyTrashed.count
+            HStack(spacing: 10) {
+                Image(systemName: "trash")
+                Text(count > 1 ? "\(count) tâches supprimées depuis le hub" : "Supprimée depuis le hub")
+                    .font(.callout)
+                Button("Annuler") { hubInbox.undoRecentTrash() }
+                    .controlSize(.small)
+                Button { hubInbox.dismissToast() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(radius: 4)
+            .padding(.bottom, 16)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 

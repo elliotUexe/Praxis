@@ -105,6 +105,20 @@ final class Course {
     var resolvedRelativePath: String { relativePath ?? id }
 }
 
+/// Where a hub proposal came from, kept on the task for the review card.
+struct HubTaskSource: Codable, Equatable {
+    var documentId: String?
+    var title: String?
+    var capturedAt: String?
+    var eventTitle: String?
+    var eventStartsAt: String?
+    var evidenceSeconds: Double?
+    var quote: String?
+    var url: String?
+    var dueText: String?
+    var dueSource: String?
+}
+
 @Model
 final class PraxisTask {
     @Attribute(.unique) var id: UUID
@@ -139,6 +153,28 @@ final class PraxisTask {
     /// of that proposal, so the hub never proposes the same thing twice.
     var hubActionId: String?
     var hubRevision: Int?
+
+    // 0.4.11, for what comes back from steelmountain's inbox. Optional or with an inline
+    // default: lightweight migration in place.
+
+    /// In the Corbeille since this date: out of every list and of the snapshot (for the hub,
+    /// absent means deleted), restorable, purged after `PraxisTask.trashRetention`.
+    var deletedAt: Date?
+    /// Id of the hub « create » operation (Todo École page) that made this task: how the hub
+    /// recognises its own request in the snapshot.
+    var hubOpId: String?
+    /// The hub withdrew the proposal after it was accepted; `hubCancelKept` once the
+    /// student chose « Garder » (the hub stops asking).
+    var hubCancelledAt: Date?
+    var hubCancelKept: Bool = false
+    /// Deadline with an hour, when the hub sent one. Praxis itself plans by day (`dueDate`);
+    /// this is kept so the hour is not lost on the way back.
+    var dueAt: Date?
+    /// The hub proposal's evidence (quote, session, link to listen) and its suggested
+    /// subtasks, as JSON: shown in review, never turned into data without the student.
+    var hubSourceJSON: String?
+    var hubSubtaskHintsJSON: String?
+
     var updatedAt: Date
     var completedAt: Date?
 
@@ -250,6 +286,40 @@ final class PraxisTask {
         rejectionReason = nil
         duplicateOfTaskID = nil
         updatedAt = date
+    }
+
+    static let trashRetention: TimeInterval = 30 * 86_400
+
+    var isInTrash: Bool { deletedAt != nil }
+
+    /// Exactly what the « Terminer » checkbox does.
+    func markDone(at date: Date = Date()) {
+        guard !isDone else { return }
+        isDone = true
+        completedAt = date
+        updatedAt = date
+    }
+
+    /// Recoverable deletion: the task leaves every list and the snapshot.
+    func moveToTrash(at date: Date = Date()) {
+        deletedAt = date
+        updatedAt = date
+    }
+
+    /// Back from the Corbeille with a fresh `updatedAt`, so the hub sees it come back.
+    func restoreFromTrash(at date: Date = Date()) {
+        deletedAt = nil
+        updatedAt = date
+    }
+
+    var hubSource: HubTaskSource? {
+        get { hubSourceJSON.flatMap { try? JSONDecoder().decode(HubTaskSource.self, from: Data($0.utf8)) } }
+        set { hubSourceJSON = newValue.flatMap { try? String(data: JSONEncoder().encode($0), encoding: .utf8) } }
+    }
+
+    var hubSubtaskHints: [String] {
+        get { hubSubtaskHintsJSON.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) } ?? [] }
+        set { hubSubtaskHintsJSON = newValue.isEmpty ? nil : (try? String(data: JSONEncoder().encode(newValue), encoding: .utf8)) }
     }
 
     var hasSubtaskPastDeadline: Bool {

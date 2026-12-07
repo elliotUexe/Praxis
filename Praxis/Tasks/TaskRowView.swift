@@ -54,6 +54,12 @@ struct TaskRowView: View {
                             .foregroundStyle(.tertiary)
                             .help("\(task.attachments.count) pièce\(task.attachments.count > 1 ? "s" : "") jointe\(task.attachments.count > 1 ? "s" : "")")
                     }
+                    if task.hubCancelledAt != nil, !task.hubCancelKept {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                            .help("Annulée dans le hub : ouvre la tâche pour la supprimer ou la garder")
+                    }
                     if task.needsReview {
                         Text("à relire")
                             .font(.caption2)

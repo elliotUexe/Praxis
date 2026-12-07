@@ -225,7 +225,7 @@ struct PraxisMCPTools: @unchecked Sendable {
                     "id": course.stableID ?? "",
                     "name": course.displayName,
                     "path": course.resolvedRelativePath,
-                    "openTaskCount": course.tasks.filter { !$0.isDone && !$0.isRejected }.count
+                    "openTaskCount": course.tasks.filter { !$0.isDone && !$0.isRejected && !$0.isInTrash }.count
                 ] as [String: Any]
             }
             .sorted { ($0["path"] as? String ?? "") < ($1["path"] as? String ?? "") }
@@ -238,7 +238,7 @@ struct PraxisMCPTools: @unchecked Sendable {
         let horizonFilter = arguments["horizon"]?.stringValue
 
         var tasks = try taskStore.modelContext.fetch(
-            FetchDescriptor<PraxisTask>(predicate: #Predicate { !$0.isRejected })
+            FetchDescriptor<PraxisTask>(predicate: #Predicate { !$0.isRejected && $0.deletedAt == nil })
         )
         if !includeDone { tasks = tasks.filter { !$0.isDone } }
         if let courseFilter { tasks = tasks.filter { $0.course?.stableID == courseFilter } }
@@ -441,7 +441,7 @@ struct PraxisMCPTools: @unchecked Sendable {
     private func findTask(_ rawID: String?) throws -> PraxisTask {
         guard let rawID, let id = UUID(uuidString: rawID) else { throw ToolError.invalid("id") }
         let matches = try taskStore.modelContext.fetch(
-            FetchDescriptor<PraxisTask>(predicate: #Predicate { $0.id == id })
+            FetchDescriptor<PraxisTask>(predicate: #Predicate { $0.id == id && $0.deletedAt == nil })
         )
         guard let task = matches.first else { throw ToolError.notFound("tâche \(rawID)") }
         return task

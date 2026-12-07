@@ -1,5 +1,6 @@
 import SwiftUI
 import SwiftData
+import AppKit
 
 /// Keyboard-driven review queue for auto-extracted tasks (`needsReview == true`) — "A"
 /// accepts (keeps the task, clears the review flag), "R" rejects (archives via
@@ -13,7 +14,7 @@ struct TaskTriageView: View {
     @Environment(\.dismiss) private var dismiss
 
     @Query(
-        filter: #Predicate<PraxisTask> { $0.needsReview && !$0.isDone && !$0.isRejected },
+        filter: #Predicate<PraxisTask> { $0.needsReview && !$0.isDone && !$0.isRejected && $0.deletedAt == nil },
         sort: \PraxisTask.createdAt
     )
     private var queue: [PraxisTask]
@@ -22,6 +23,10 @@ struct TaskTriageView: View {
     @State private var editingTask: PraxisTask?
     @State private var taskBeingRejected: PraxisTask?
     @State private var rejectionReasonDraft = ""
+    /// « Venues du hub »: only steelmountain's proposals.
+    @State private var hubOnly = false
+
+    private var shown: [PraxisTask] { hubOnly ? queue.filter { $0.hubActionId != nil } : queue }
     // Fully qualified: this app also declares its own `FocusState` enum
     // (FocusTimerCoordinator.swift, for the concentration timer) which shadows SwiftUI's
     // `@FocusState` property wrapper within this module.
@@ -32,13 +37,19 @@ struct TaskTriageView: View {
             HStack {
                 Text("Trier les tâches").font(.title3)
                 Spacer()
+                if queue.contains(where: { $0.hubActionId != nil }) {
+                    Toggle("Venues du hub", isOn: $hubOnly)
+                        .toggleStyle(.button)
+                        .controlSize(.small)
+                        .onChange(of: hubOnly) { selectedIndex = 0 }
+                }
                 Text("A accepter · R rejeter · Entrée modifier · ↑↓ naviguer")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Button("Fermer") { dismiss() }
             }
 
-            if queue.isEmpty {
+            if shown.isEmpty {
                 Text("Rien à trier.")
                     .foregroundStyle(.tertiary)
                     .frame(maxWidth: .infinity)
@@ -46,7 +57,7 @@ struct TaskTriageView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 6) {
-                        ForEach(Array(queue.enumerated()), id: \.element.id) { index, task in
+                        ForEach(Array(shown.enumerated()), id: \.element.id) { index, task in
                             triageCard(task, isSelected: index == selectedIndex)
                                 .onTapGesture { selectedIndex = index }
                         }
@@ -55,7 +66,7 @@ struct TaskTriageView: View {
             }
         }
         .padding()
-        .frame(width: 480, height: 520)
+        .frame(width: 520, height: 560)
         .focusable()
         .focused($isFocused)
         .onAppear {
@@ -95,9 +106,27 @@ struct TaskTriageView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(task.title).font(.callout)
+                HStack(spacing: 6) {
+                    Text(task.title).font(.callout)
+                    if task.hubActionId != nil {
+                        Text("hub")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.praxisAccent.opacity(0.18))
+                            .clipShape(Capsule())
+                    }
+                }
                 if let courseName = task.course?.displayName {
                     Text(courseName).font(.caption2).foregroundStyle(.tertiary)
+                } else if task.hubActionId != nil {
+                    Text("UE à choisir (Entrée pour modifier)").font(.caption2).foregroundStyle(.orange)
+                }
+                if let source = task.hubSource {
+                    hubEvidence(source)
+                }
+                if !task.hubSubtaskHints.isEmpty {
+                    hubHints(task)
                 }
             }
             Spacer()
@@ -125,27 +154,88 @@ struct TaskTriageView: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
+    /// What the hub heard, where, and a way to listen to it.
+    @ViewBuilder
+    private func hubEvidence(_ source: HubTaskSource) -> some View {
+        if let quote = source.quote, !quote.isEmpty {
+            Text("« \(quote) »")
+                .font(.caption)
+                .italic()
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+        }
+        HStack(spacing: 6) {
+            if let session = source.eventTitle ?? source.title {
+                Text(session).font(.caption2).foregroundStyle(.tertiary)
+            }
+            if let dueText = source.dueText, !dueText.isEmpty {
+                Text("échéance dite : « \(dueText) »").font(.caption2).foregroundStyle(.tertiary)
+            }
+            if let raw = source.url, let url = URL(string: raw), url.scheme == "http" || url.scheme == "https" {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Label("Écouter", systemImage: "play.circle")
+                }
+                .buttonStyle(.link)
+                .font(.caption2)
+            }
+        }
+    }
+
+    /// Subtasks the hub suggests: nothing is written until « Ajouter ».
+    private func hubHints(_ task: PraxisTask) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text("Sous-tâches suggérées").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Button("Tout ajouter") { addHints(task.hubSubtaskHints, to: task) }
+                    .buttonStyle(.link)
+                    .font(.caption2)
+            }
+            ForEach(task.hubSubtaskHints, id: \.self) { hint in
+                HStack(spacing: 4) {
+                    Text("· \(hint)").font(.caption2)
+                    Button("Ajouter") { addHints([hint], to: task) }
+                        .buttonStyle(.link)
+                        .font(.caption2)
+                }
+            }
+        }
+    }
+
+    private func addHints(_ hints: [String], to task: PraxisTask) {
+        var order = task.subtasks.count
+        for hint in hints {
+            let subtask = Subtask(title: hint, estimatedMinutes: 30, order: order, origin: "hub", parentTask: task)
+            taskStore.modelContext.insert(subtask)
+            order += 1
+        }
+        task.hubSubtaskHints = task.hubSubtaskHints.filter { !hints.contains($0) }
+        task.updatedAt = Date()
+        taskStore.save()
+    }
+
     private func handleKeyPress(_ keyPress: KeyPress) -> KeyPress.Result {
-        guard !queue.isEmpty else { return .ignored }
+        guard !shown.isEmpty else { return .ignored }
         switch keyPress.key {
         case .upArrow:
             selectedIndex = max(0, selectedIndex - 1)
             return .handled
         case .downArrow:
-            selectedIndex = min(queue.count - 1, selectedIndex + 1)
+            selectedIndex = min(shown.count - 1, selectedIndex + 1)
             return .handled
         case .return:
-            if queue.indices.contains(selectedIndex) { editingTask = queue[selectedIndex] }
+            if shown.indices.contains(selectedIndex) { editingTask = shown[selectedIndex] }
             return .handled
         default:
             break
         }
         switch keyPress.characters.lowercased() {
         case "a":
-            if queue.indices.contains(selectedIndex) { accept(queue[selectedIndex]) }
+            if shown.indices.contains(selectedIndex) { accept(shown[selectedIndex]) }
             return .handled
         case "r":
-            if queue.indices.contains(selectedIndex) { reject(queue[selectedIndex]) }
+            if shown.indices.contains(selectedIndex) { reject(shown[selectedIndex]) }
             return .handled
         default:
             return .ignored
@@ -157,7 +247,7 @@ struct TaskTriageView: View {
             task.accept()
         }
         taskStore.save()
-        selectedIndex = min(selectedIndex, max(0, queue.count - 1))
+        selectedIndex = min(selectedIndex, max(0, shown.count - 1))
     }
 
     /// Asks for an optional reason first: it travels with the task to steelmountain, which
@@ -173,7 +263,7 @@ struct TaskTriageView: View {
         }
         taskStore.save()
         taskBeingRejected = nil
-        selectedIndex = min(selectedIndex, max(0, queue.count - 1))
+        selectedIndex = min(selectedIndex, max(0, shown.count - 1))
     }
 }
 
@@ -230,8 +320,8 @@ struct RejectedTasksView: View {
         taskStore.save()
     }
 
+    /// Into the Corbeille, like every « Supprimer » in Praxis.
     private func delete(_ task: PraxisTask) {
-        taskStore.modelContext.delete(task)
-        taskStore.save()
+        taskStore.moveToTrash(task)
     }
 }
