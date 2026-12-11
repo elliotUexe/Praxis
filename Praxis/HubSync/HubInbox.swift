@@ -387,7 +387,7 @@ struct HubInboxApplier {
         }
         let task = PraxisTask(title: op.title ?? "Sans titre", type: TaskType(rawValue: op.type ?? "") ?? .rendu, origin: "hub_todo")
         context.insert(task)
-        // Written by the student himself: straight to « À faire », no review, no duplicate check.
+        // Written by the student himself: straight to « À faire » when dated, no duplicate check.
         task.needsReview = false
         task.acceptedAt = now
         task.createdAt = now
@@ -398,6 +398,8 @@ struct HubInboxApplier {
         task.detail = op.notes.flatMap { $0.isEmpty ? nil : $0 }
         task.course = op.course?.vaultDir.flatMap(resolveCourse)
         task.updatedAt = now
+        // Accepted only with a date (Pierre's rule): undated, it waits in « À revoir ».
+        if task.canBeAccepted { task.acceptedAt = now } else { task.acceptedAt = nil; task.needsReview = true }
         if op.status == "done" { task.markDone(at: now) }
         record(op, "applied", nil, task.id, into: &report)
     }

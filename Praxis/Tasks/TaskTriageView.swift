@@ -21,6 +21,8 @@ struct TaskTriageView: View {
 
     @State private var selectedIndex = 0
     @State private var editingTask: PraxisTask?
+    /// Accepted without a date: its sheet opens to ask for one, and accepts on save.
+    @State private var taskToDate: PraxisTask?
     @State private var taskBeingRejected: PraxisTask?
     @State private var rejectionReasonDraft = ""
     /// « Venues du hub »: only steelmountain's proposals.
@@ -80,6 +82,12 @@ struct TaskTriageView: View {
                 .environmentObject(localLLM)
                 .environmentObject(focusTimer)
         }
+        .sheet(item: $taskToDate, onDismiss: { isFocused = true }) { task in
+            TaskFormSheet(existingTask: task, acceptOnSave: true)
+                .environmentObject(taskStore)
+                .environmentObject(localLLM)
+                .environmentObject(focusTimer)
+        }
         .alert(
             "Rejeter « \(taskBeingRejected?.title ?? "") » ?",
             isPresented: Binding(
@@ -132,13 +140,13 @@ struct TaskTriageView: View {
             Spacer()
 
             Button { accept(task) } label: {
-                Image(systemName: "checkmark")
+                Image(systemName: task.canBeAccepted ? "checkmark" : "calendar.badge.plus")
                     .frame(width: 26, height: 26)
             }
             .buttonStyle(.plain)
             .background(Color.green.opacity(0.15))
             .clipShape(RoundedRectangle(cornerRadius: 6))
-            .help("Accepter (A)")
+            .help(task.canBeAccepted ? "Accepter (A)" : "Accepter (A) : une date sera demandée")
 
             Button { reject(task) } label: {
                 Image(systemName: "xmark")
@@ -243,6 +251,11 @@ struct TaskTriageView: View {
     }
 
     private func accept(_ task: PraxisTask) {
+        // No date, no acceptance: the sheet asks for it and accepts once it is given.
+        guard task.canBeAccepted else {
+            taskToDate = task
+            return
+        }
         withAnimation(.easeOut(duration: 0.3)) {
             task.accept()
         }

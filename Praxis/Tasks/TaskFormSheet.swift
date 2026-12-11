@@ -13,6 +13,8 @@ struct TaskFormSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let existingTask: PraxisTask?
+    /// Opened from triage to accept an undated task: the date is asked, saving accepts.
+    let acceptOnSave: Bool
 
     @State private var title: String
     @State private var detail: String
@@ -40,8 +42,9 @@ struct TaskFormSheet: View {
     /// and nowhere else.
     @State private var hoveredSubtaskID: UUID?
 
-    init(existingTask: PraxisTask?) {
+    init(existingTask: PraxisTask?, acceptOnSave: Bool = false) {
         self.existingTask = existingTask
+        self.acceptOnSave = acceptOnSave
         _title = State(initialValue: existingTask?.title ?? "")
         _detail = State(initialValue: existingTask?.detail ?? "")
         _type = State(initialValue: existingTask?.type ?? .rendu)
@@ -59,8 +62,13 @@ struct TaskFormSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(existingTask == nil ? "Nouvelle tâche" : "Modifier la tâche")
+            Text(acceptOnSave ? "Dater pour accepter" : (existingTask == nil ? "Nouvelle tâche" : "Modifier la tâche"))
                 .font(.title3)
+            if acceptOnSave {
+                Text("Une tâche acceptée a toujours une date : choisis-la, puis « Accepter ».")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             if let existingTask, existingTask.hubCancelledAt != nil, !existingTask.hubCancelKept {
                 hubCancelBanner(existingTask)
@@ -148,9 +156,10 @@ struct TaskFormSheet: View {
                 }
                 Spacer()
                 Button("Annuler") { dismiss() }
-                Button("Enregistrer") { save() }
+                Button(acceptOnSave ? "Accepter" : "Enregistrer") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty || !hasDueDate)
+                    .help(hasDueDate ? "" : "Une date est obligatoire")
             }
         }
         .padding()
@@ -433,6 +442,11 @@ struct TaskFormSheet: View {
     @ViewBuilder
     private var dateSection: some View {
         Toggle(dateToggleLabel, isOn: $hasDueDate)
+        if !hasDueDate {
+            Text("Date obligatoire pour enregistrer.")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+        }
         if hasDueDate {
             DatePicker("", selection: $dueDate, displayedComponents: .date)
                 .labelsHidden()
@@ -547,6 +561,9 @@ struct TaskFormSheet: View {
 
         if existingTask == nil {
             taskStore.modelContext.insert(task)
+        }
+        if acceptOnSave, task.needsReview, task.canBeAccepted {
+            task.accept()
         }
         taskStore.save()
         dismiss()

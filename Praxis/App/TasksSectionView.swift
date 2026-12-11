@@ -251,6 +251,7 @@ struct TasksSectionView: View {
     private func createFromClipboard() {
         guard let text = clipboardText else { return }
         let task = PraxisTask(title: text, type: TaskType(detectedFrom: text), origin: "manuel")
+        task.reviewIfUndated()
         taskStore.modelContext.insert(task)
         taskStore.save()
     }

@@ -387,6 +387,8 @@ struct RecordingSectionView: View {
             let stamp = OutputFileManager.transcriptTimestamp(Float(session.elapsedSeconds))
             task.detail = "Noté à \(stamp) de l'enregistrement."
         }
+        // Captured in one keystroke, so undated: it waits in « À revoir » for its date.
+        task.reviewIfUndated()
         taskStore.modelContext.insert(task)
         taskStore.save()
 

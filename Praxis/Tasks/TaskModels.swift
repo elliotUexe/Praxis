@@ -262,6 +262,16 @@ final class PraxisTask {
             .min { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
     }
 
+    /// Pierre's rule (0.4.12): an accepted task always has its own date. A dated subtask
+    /// does not count; an undated task stays in « À revoir » until it gets one.
+    var canBeAccepted: Bool { dueDate != nil }
+
+    /// For tasks created outside review (quick capture, clipboard, the hub's Todo École
+    /// page): without a date they go to « À revoir », where the date is asked.
+    func reviewIfUndated() {
+        if !canBeAccepted { needsReview = true }
+    }
+
     /// Leaving « À revoir »: the acceptance is dated, for the snapshot.
     func accept(at date: Date = Date()) {
         needsReview = false

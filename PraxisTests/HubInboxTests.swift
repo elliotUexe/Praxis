@@ -258,6 +258,41 @@ final class HubInboxTests: XCTestCase {
         XCTAssertEqual(allTasks().count, 1)
     }
 
+    /// Pierre's rule: no accepted task without its own date.
+    func testUndatedCreateWaitsInReview() throws {
+        var undated = op("c2", "create", title: "Sans date")
+        undated.due = nil
+        undated.dueAt = nil
+        pull(ops: [undated])
+        let task = try XCTUnwrap(allTasks().first { $0.hubOpId == "c2" })
+        XCTAssertTrue(task.needsReview)
+        XCTAssertNil(task.acceptedAt)
+        XCTAssertEqual(snapshotTask(task.id)?["status"] as? String, "review")
+        XCTAssertEqual(state.result(for: "c2")?.status, "applied")
+    }
+
+    func testOnlyADatedTaskCanBeAccepted() {
+        let task = PraxisTask(title: "Capture rapide", type: .rendu)
+        XCTAssertFalse(task.needsReview, "typed by hand")
+        task.reviewIfUndated()
+        XCTAssertTrue(task.needsReview)
+        XCTAssertFalse(task.canBeAccepted)
+
+        // A dated milestone is not enough: the task needs its own date.
+        let milestone = Subtask(title: "Brouillon", estimatedMinutes: 30, order: 0, dueDate: day("2026-12-20"), parentTask: task)
+        context.insert(task)
+        context.insert(milestone)
+        XCTAssertNotNil(task.effectiveDueDate)
+        XCTAssertFalse(task.canBeAccepted)
+
+        task.dueDate = day("2026-12-22")
+        XCTAssertTrue(task.canBeAccepted)
+        let dated = PraxisTask(title: "Datée", type: .rendu)
+        dated.dueDate = day("2026-12-22")
+        dated.reviewIfUndated()
+        XCTAssertFalse(dated.needsReview)
+    }
+
     func testComplete() throws {
         let task = localTask("Rendre CR TP3")
         pull(ops: [op("k1", "complete", task: task, base: task.updatedAt)])
